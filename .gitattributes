@@ -1,0 +1,16 @@
+# 行尾统一：源码与文档走 LF，Windows 脚本走 CRLF
+* text=auto
+*.lua text eol=lf
+*.md  text eol=lf
+*.py  text eol=lf
+*.cs  text eol=lf
+*.csproj text eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# 二进制/资源类一律按二进制处理（正常情况下也不会入库）
+*.dll binary
+*.exe binary
+*.png binary
+*.zip binary

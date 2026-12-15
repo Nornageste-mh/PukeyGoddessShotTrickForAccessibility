@@ -1,0 +1,134 @@
+# ============================================================================
+#  本仓库**只**放模组自己的源码、界面功能性数据与文档。
+#  任何涉及开发商/发行商利益的内容一律禁止入库：
+#  游戏资源、游戏脚本、解密/解包工具、反编译蓝图、数据表原文、剧情文本、截图、存档。
+#  下面这些规则是**兜底**：就算误敲了 `git add .`，也不会把东西提交上去。
+# ============================================================================
+
+# ---- 游戏本体与资源 ----
+PUKEY_GODDESS_SHOT_TRICK/
+*.pak
+*.ucas
+*.utoc
+*.uasset
+*.uexp
+*.ubulk
+*.bin
+*.exe
+*.dll
+*.pdb
+steam_appid.txt
+Saved/
+Content/
+*.sav
+
+# ---- 游戏脚本 / 剧情 / 数据表原文（含已解密、已编译形式）----
+*.uasset.txt
+ALL_SCRIPTS_SOURCE.txt
+*_dump.txt
+*_dumps.txt
+reverse/
+实验/
+KismetDump/
+blueprints/
+reports/
+data/*.txt
+*.ks
+*.scn
+*.psb
+*.func
+*.tjs
+
+# ---- 音视频 / 图片资源 ----
+*.ogg
+*.wav
+*.mp3
+*.mp4
+*.webm
+*.bik
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.bmp
+*.ico
+*.otf
+*.ttf
+shots/
+tools/shots/
+
+# ---- 逆向 / 解包 / 分析脚本与它们的产物 ----
+tools/kismet/
+tools/bridge/
+tools/test/
+tools/dev/deploy.ps1
+tools/dev/boot_quick.ps1
+tools/dev/boot_to_play.ps1
+tools/dev/restart_game.ps1
+tools/dev/package.ps1
+tools/dev/shot.ps1
+tools/dev/*.ps1
+.work/
+
+# ---- 私有工作文档（含本机路径与开发笔记）----
+docs/HANDOFF.md
+docs/ui-coverage.md
+HANDOFF.md
+ui-coverage.md
+
+# ---- 第三方引擎/工具二进制（不随仓库分发）----
+oodle-data-shared.dll
+zlib-ng2.dll
+nvdaControllerClient.dll
+
+# ---- 构建产物 ----
+dist/
+build/
+bridge/
+bridge-sc/
+tools/speech-bridge/bin/
+tools/speech-bridge/obj/
+*.obj
+*.lib
+*.exp
+*.ilk
+*.res
+*.zip
+*.7z
+*.rar
+package_log*.txt
+
+# ---- 日志与探针输出（可能夹带剧情文本）----
+*.log
+a11y.log
+speech_bridge.log
+speech_queue.txt
+speech_status.txt
+debug_cmd.txt
+debug_result.txt
+debug_cmd.running
+*_diag.txt
+*_res.txt
+*_report.txt
+keys_*.txt
+
+# ---- 编辑器 / 系统杂物 ----
+Thumbs.db
+desktop.ini
+.DS_Store
+.vs/
+.vscode/
+*.swp
+*.tmp
+*.bak
+
+# ---- Python 缓存（tools\ 下的辅助脚本会生成）----
+__pycache__/
+*.pyc
+
+# ============================================================================
+#  例外：licenses/ 下是第三方许可证原文（文本），需要随仓库；
+#  它不在上面的 *.txt 通配范围内（只有 *_dump 等被挡），这里显式放行。
+# ============================================================================
+!licenses/
+!licenses/**
