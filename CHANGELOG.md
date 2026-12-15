@@ -15,7 +15,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
-| 0.0.0.7-alpha | 2026-12-15 | 换酒 `V` 金币不足仍能换的守卫修复；对决准备手牌行/焦点朗读修复（`A`/`D` 换牌、`W`/`S`/方向键换焦点、边缘提示）；**首次公开仓库**（README 对齐本作系列文案、新增致玩家道歉段、LICENSE/NOTICE/合规说明） |
+| 0.0.0.7-alpha | 2026-12-15 | 换酒 `V` 金币不足仍能换的守卫修复；对决准备手牌行/焦点朗读修复（`A`/`D` 换牌、`W`/`S`/方向键换焦点、边缘提示）；**首次公开仓库**（README 对齐本作系列文案、新增致玩家道歉段、LICENSE/NOTICE/合规说明）；同日重新打包发布：**发布包不再附带安装脚本**，解压得到 `PukeyGoddessA11y\` 文件夹后手动复制到 `ue4ss\Mods\`（版本号不变） |
 | 0.0.0.6-alpha | 2026-12-14 | ZXC 白喝修复验证（三轮对局未复现）；「选杯等待被判成剧情」卡死根因定位为游戏自身 limbo，新增「倒酒」相位与 limbo 观测；接受验证链修复；规则牌 `WB_Choise` 可见性改用 `IsVisible()` 方法；难度选择实机读出 |
 | 0.0.0.5-alpha | 2026-12-14 | 制作人员分页朗读（`DT_StaffRoll` 1126 行，每页 8 行）；菜单灵魂说明不刷屏；`F8` 帮助补翻页键 |
 | 0.0.0.4-alpha | 2026-12-14 | 技能卡阶段、弃牌阶段；梵诡规则正文（离线 `famrule.lua`）；弹窗 `F9`/`Backspace`；界面导航；BAD END 结算；选杯改 `Select(pawn)` 修掉 0 度通关；图鉴/卡牌详情；简中 / 英 / 日提示（`zh-hant` 复用简中） |
@@ -79,10 +79,13 @@
 - 数据与文档边界：`trickdata.lua` / `famrule.lua` / `staffroll.lua` 仅界面功能性文字，不含剧情；
   反编译/数据表原文、探针、截图、运行日志**不入库**；`docs/设计说明.md` 只写机制不抄文本；
   诊断桥 `debug_bridge` 在发布版默认 `false`。
-- 发布包 `PukeyGoddessA11y-v0.0.0.7-alpha.zip`：含 `install.ps1`、28 个 Lua 脚本、
-  `SpeechBridge.exe`、`nvdaControllerClient.dll`（逐字节原样，附 LGPL-2.1 原文）、
-  README / 安装说明 / 常见问题 / LICENSE / NOTICE / 第三方许可证、`VERSION`、`SHA256SUMS.txt`；
-  不含任何游戏文件、不含开发期模拟键鼠脚本。
+- 发布包 `PukeyGoddessA11y-v0.0.0.7-alpha.zip`：zip 顶层为 `PukeyGoddessA11y\` 文件夹，
+  含 28 个 Lua 脚本（`Scripts\`）、`bridge\SpeechBridge.exe`、`bridge\nvdaControllerClient.dll`
+  （逐字节原样，附 LGPL-2.1 原文）、README / 安装说明 / 常见问题 / LICENSE / NOTICE / 第三方许可证、
+  `VERSION`、`SHA256SUMS.txt`；**不含安装脚本**——解压后把 `PukeyGoddessA11y` 文件夹复制到
+  `ue4ss\Mods\`，在 `mods.txt` 里加一行 `PukeyGoddessA11y : 1` 即可（见 README「安装」与
+  `docs/RESTORE.md`）。不含任何游戏文件、不含开发期模拟键鼠脚本。
+  同日按「无安装脚本、手动复制」方式**重新打包并替换 Release 资产**（版本号仍为 0.0.0.7-alpha）。
 - 多语言：三张翻译表（简体中文 / English / 日本語）各 416 条，`zh-hant` 复用 `zh` 表；
   校验 28/28 Lua 全绿，285 条被引用全部有定义。旧校验脚本漏计 `rank1`、`rank2_need`
   两个含数字的键、曾报「414 条」，脚本与文档已在公开前修正（0.0.0.6 及更早条目里的

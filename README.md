@@ -166,68 +166,76 @@
    模组本体是 UE4SS 的 Lua 模组，**没有 UE4SS 就加载不了**。
 3. NVDA 正在运行（推荐）；没有 NVDA 或缺少 `nvdaControllerClient.dll` 时自动回退 SAPI。
 
-安装 = **解压发布包 + 运行 `install.ps1`**（或手动复制）。模组**不改游戏本体、不改存档**，
+安装 = **解压发布包，把 `PukeyGoddessA11y` 文件夹复制到 `ue4ss\Mods\`，再在 `mods.txt` 里启用一行**。
+**发布包不含安装脚本**，不需要运行任何程序或脚本。模组**不改游戏本体、不改存档**，
 只在 `ue4ss\Mods\` 下新增自己的目录，并在 `mods.txt` 里启用一行。
 
-发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.7-alpha 约 33 MB），
-含安装器、28 个 Lua 脚本、语音桥 `SpeechBridge.exe`（自包含，约 73 MB）、
-`nvdaControllerClient.dll`（NV Access 官方 x64 版，随发布包含）、README / 安装说明 / 常见问题、
-`docs/` 下四份公开文档（设计说明 / 交互形态判定 / 测试问卷 / RESTORE）、LICENSE / NOTICE 与第三方许可证。
-**包里不含任何游戏文件。**
+发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.7-alpha 约 33 MB），解压后是一个
+`PukeyGoddessA11y\` 文件夹：`Scripts\`（28 个 Lua 脚本）、语音桥 `bridge\SpeechBridge.exe`（自包含，约 73 MB）与
+`bridge\nvdaControllerClient.dll`（NV Access 官方 x64 版）、`README` / `安装说明` / `常见问题`、
+`docs\` 下四份公开文档（设计说明 / 交互形态判定 / 测试问卷 / RESTORE）、`LICENSE` / `NOTICE` 与 `licenses\` 第三方许可证、
+`VERSION`、`SHA256SUMS.txt`。**包里不含任何游戏文件。**
 
 步骤：
 
-1. 解压 `PukeyGoddessA11y-v<版本>.zip` 到任意目录（路径不要含特殊权限问题，也不要在 OneDrive 同步目录里）。
-2. 关掉游戏。打开 PowerShell，在解压目录运行：
+1. 解压 `PukeyGoddessA11y-v<版本>.zip` 到任意目录（不要在 OneDrive 之类同步目录里长期存放）。
+2. 关掉游戏。找到游戏的 `ue4ss\Mods\` 目录：
+   - 在 Steam 库里右键《酒鬼女神的酒诡》→ 管理 → 浏览本地文件；
+   - 依次进入 `PUKEY_GODDESS_SHOT_TRICK\Binaries\Win64\ue4ss\Mods\`（不同 Steam 库的目录层级可能多一层
+     `PUKEY_GODDESS_SHOT_TRICK`，看到 `Binaries` 再往里即可）。
+   - 装过其它 UE4SS 模组的玩家，这个 `Mods\` 里应该已经有 `mods.txt` 与其它模组文件夹。
+3. 把解压出来的整个 `PukeyGoddessA11y` 文件夹复制进 `Mods\`。完成后应存在
+   `...\ue4ss\Mods\PukeyGoddessA11y\Scripts\main.lua` 与 `...\Mods\PukeyGoddessA11y\bridge\SpeechBridge.exe`。
+4. 用记事本打开 `Mods\mods.txt`，在末尾另起一行加：
 
-   ```powershell
-   pwsh -File .\install.ps1
+   ```
+   PukeyGoddessA11y : 1
    ```
 
-   脚本会自动寻找常见 Steam 库（注册表 + `libraryfolders.vdf`）里的
-   `steamapps\common\PUKEY_GODDESS_SHOT_TRICK`；找不到或用的是自定义路径时：
+   - 文件里已有 `PukeyGoddessA11y : 1` 就不用重复加；没有 `mods.txt` 就新建一个（记事本"另存为"时
+     文件名别变成 `mods.txt.txt`，编码 ANSI 或 UTF-8 均可）。
+   - **不要删掉 `mods.txt` 里已有的其它行**（其它模组/内置项还靠它们）。
+5. 启动游戏。读屏软件应当开始念出提示。确认加载成功可看日志：
+   - `ue4ss\Mods\PukeyGoddessA11y\a11y.log` 开头出现 `init` 与 `loaded` 行；
+   - `ue4ss\UE4SS.log` 里出现 `[PukeyA11y] loaded`；
+   - `ue4ss\Mods\PukeyGoddessA11y\bridge\speech_bridge.log` 出现语音桥启动记录。
+   如果没听到，先看 `常见问题.md`。
 
-   ```powershell
-   pwsh -File .\install.ps1 -GameRoot "D:\Steam\steamapps\common\PUKEY_GODDESS_SHOT_TRICK"
-   ```
+> **为什么不提供安装脚本、也不直接替换游戏文件？** 安装只有「解压 → 复制文件夹 → 在 `mods.txt` 加一行」
+> 三步，用资源管理器和记事本就能完成，不需要运行任何 `.ps1` / `.exe` 安装器，也少一层出错点；
+> 这个模组是 UE4SS 运行时加载的 Lua 脚本，不需要改 `pak` 或 exe，卸载删掉即可，也不影响 Steam 校验游戏文件。
+> 发布包里唯一的可执行文件 `SpeechBridge.exe` 是语音桥，由模组在游戏启动后自动拉起，不需要手动运行。
 
-   它会做三件事：把 `Scripts\*.lua` 复制到
-   `<游戏>\PUKEY_GODDESS_SHOT_TRICK\Binaries\Win64\ue4ss\Mods\PukeyGoddessA11y\Scripts\`；
-   把 `bridge\SpeechBridge.exe` 与 `nvdaControllerClient.dll` 复制进同目录的 `bridge\`；
-   在 `ue4ss\Mods\mods.txt` 里加一行 `PukeyGoddessA11y : 1`（原 `mods.txt` 会备份成 `mods.txt.bak`）。
-   **已有的 `Scripts\config.lua` 会保留，不会被发行默认值覆盖。**
-3. 启动游戏。模组日志在 `ue4ss\Mods\PukeyGoddessA11y\a11y.log`，
-   语音桥日志在同目录 `bridge\speech_bridge.log`，`ue4ss\UE4SS.log` 里应看到 `[PukeyA11y] loaded`。
-4. 读屏软件应当开始念出提示。如果没听到，先看 `常见问题.md`。
-
-> **为什么不直接替换游戏文件？** 这个模组是 UE4SS 运行时加载的 Lua 脚本，不需要改 `pak` 或 exe；
-> 安装只往 `ue4ss\Mods\` 写文件，卸载删掉即可，也不影响 Steam 校验游戏文件。
+> **升级已装过的旧版**：先关游戏，备份 `Mods\PukeyGoddessA11y\Scripts\config.lua`（如果你改过键位/设置），
+> 用新解压的 `PukeyGoddessA11y` 文件夹覆盖 `Mods\PukeyGoddessA11y`（提示时选替换），
+> 再把备份的 `config.lua` 放回 `Scripts\`；`mods.txt` 那一行不用动。详见 [`docs/RESTORE.md`](docs/RESTORE.md)。
 
 ### 不用 exe，直接从源码生成
 
 发布包里的 `SpeechBridge.exe` 就是 `tools\speech-bridge\Program.cs` 用 .NET 10 编出来的自包含单文件
-（`tools\speech-bridge\build.ps1` 负责构建；需 .NET 10 SDK）。想自己看一遍、或者从仓库一路装起来：
+（`tools\speech-bridge\build.ps1` 负责构建；需 .NET 10 SDK）。想自己看一遍、或者从仓库一路做起来：
 
 ```powershell
 # 1) 在游戏里装好 UE4SS 4.0.0 (UE5.8)
 # 2) 构建语音桥（产出 dist\bridge-sc\SpeechBridge.exe）
 pwsh -File tools\speech-bridge\build.ps1
-# 3) NVDA 支持：把 NV Access 的 nvdaControllerClient.dll（x64）放到 tools\speech-bridge\ 或发布包的 bridge\
+# 3) NVDA 支持：把 NV Access 的 nvdaControllerClient.dll（x64）放到 tools\speech-bridge\ 或 dist\bridge-sc\
 #    没有它也能跑，会自动回退 SAPI
-# 4) 从仓库根目录安装（脚本同时支持仓库布局：mod\PukeyGoddessA11y\Scripts 与 dist\bridge-sc）
-pwsh -File install.ps1
+# 4) 组装发布包（产出 dist\PukeyGoddessA11y\ 与 dist\PukeyGoddessA11y-v<版本>.zip）
+pwsh -File tools\package.ps1 -Version 0.0.0.7-alpha -BridgeDir dist\bridge-sc
 ```
 
-发布包的根目录也是同一套 `install.ps1`：它优先找同目录的 `Scripts\` 与 `bridge\`，
-找不到时才退回仓库布局。
+把 `dist\PukeyGoddessA11y\` 当成解压后的 `PukeyGoddessA11y\` 文件夹，按上面的步骤 2–5 手动复制与启用即可
+（也可以用 `tools\package.ps1` 打出的 zip 按步骤 1–5 安装）。
 
 ## 还原
 
-1. 在解压目录运行 `pwsh -File .\install.ps1 -Disable`：只把 `mods.txt` 里的 `PukeyGoddessA11y` 改成 `0`；
-   或者手动删掉 `<游戏>\...\ue4ss\Mods\PukeyGoddessA11y\` 整个目录，并把 `mods.txt` 里那一行删掉 / 改成 `0`。
-   有 `mods.txt.bak` 的话直接恢复它即可。
-2. 模组不改游戏本体逻辑、不改存档，**不会留下任何残留**；想彻底清理时删掉
-   `PukeyGoddessA11y\` 与 `mods.txt` 那一行即可。完整步骤见 [`docs/RESTORE.md`](docs/RESTORE.md)。
+1. 关掉游戏，删掉 `<游戏>\...\ue4ss\Mods\PukeyGoddessA11y\` 整个目录，并在 `Mods\mods.txt` 里删掉
+   `PukeyGoddessA11y : 1` 那一行（或改成 `PukeyGoddessA11y : 0` 只停用、不删文件）。
+2. 模组不改游戏本体逻辑、不改存档，**不会留下任何残留**；日志与配置都在 `PukeyGoddessA11y\` 目录内，
+   随目录一起删掉即可。完整步骤见 [`docs/RESTORE.md`](docs/RESTORE.md)。
+
+> 如果之前用旧版发布包里的 `install.ps1` 装过并留下 `mods.txt.bak`，那只是旧 `mods.txt` 的备份，可以一并删掉。
 
 ## 主要快捷键
 
@@ -331,7 +339,8 @@ pwsh -File install.ps1
 - 游戏异常退出后按键失灵：先看任务管理器里有没有残留的 `SpeechBridge.exe`，结束它后重新启动游戏。
 - 模组提示带 `zh` / `en` / `ja` 三张翻译表；`zh-hant` 复用 `zh` 表（游戏文本为繁体，模组提示为简体）；
   游戏其余 11 种语言下模组提示回退中文（游戏文本照读）。
-- 改动配置后需重启游戏生效（当前版本不支持热重载）。自己改过的 `config.lua` 不会被 `install.ps1` 覆盖。
+- 改动配置后需重启游戏生效（当前版本不支持热重载）。覆盖升级时请先备份 `Scripts\config.lua`，升级后再放回，
+  否则会被发行默认值覆盖（见「安装」里的「升级已装过的旧版」）。
 - **开发期模拟键鼠脚本不随模组发布**；模组运行时不依赖模拟键鼠。
 
 ## 构建
@@ -350,12 +359,14 @@ python tools\dev\check_lang_dupes.py
 python tools\dev\check_globals.py
 # 构建语音桥（自包含单文件 exe，产出 dist\bridge-sc\SpeechBridge.exe）
 pwsh -File tools\speech-bridge\build.ps1
-# 组装发布包（dist\PukeyGoddessA11y-v<version>.zip + 包内 SHA256SUMS）
+# 组装发布包（dist\PukeyGoddessA11y-v<version>.zip + 包内 SHA256SUMS；zip 顶层是 PukeyGoddessA11y\ 文件夹）
 pwsh -File tools\package.ps1 -Version 0.0.0.7-alpha -BridgeDir <含 SpeechBridge.exe 与 nvdaControllerClient.dll 的目录>
 ```
 
 `tools\package.ps1` 会做一次**公开目录预检**（扫描本机路径、分析产物等字样并告警），
-并按固定目录结构打包；发布包与发布资产 `PukeyGoddessA11y-v<版本>.zip` 一一对应。
+并按固定目录结构打包（zip 解压后得到 `PukeyGoddessA11y\` 文件夹，里面的 `Scripts\`、`bridge\`、文档即复制到
+`ue4ss\Mods\` 的内容）；发布包与发布资产 `PukeyGoddessA11y-v<版本>.zip` 一一对应。
+发布包不含安装脚本，只含静态文件与语音桥 `SpeechBridge.exe`（由模组自动拉起）。
 
 ### 构建是可复现的
 
@@ -367,13 +378,12 @@ SHA-256，Release 说明里给出 zip 的 SHA-256。
 ### 目录结构
 
 ```
-install.ps1                 安装器 / 卸载器（发布包与仓库共用；自动找 Steam 库或 -GameRoot）
 mod/PukeyGoddessA11y/Scripts/  28 个 Lua 脚本（state/main/focus/hand/prep/trick/…）
 mod/package/                发布包内文档（安装说明.md、常见问题.md）
 bridge/                     发布包里的语音桥（SpeechBridge.exe + nvdaControllerClient.dll；不入 git 仓库）
 docs/交互形态判定.md         本作判定：B 为主、局部 C + 逐界面清点 + 遗留缺陷清单
 docs/设计说明.md             设计说明：怎么做的、凭什么这么做、踩过哪些坑
-docs/RESTORE.md             还原步骤
+docs/RESTORE.md             安装、升级与还原步骤（手动复制，无安装脚本）
 docs/测试问卷.md             本作读屏验收问卷
 CHANGELOG.md                版本历史
 tools/speech-bridge/        语音桥源码（Program.cs、SpeechBridge.csproj、build.ps1）
@@ -461,7 +471,7 @@ licenses/                   第三方许可证原文（NVDA Controller Client，
 
 **入库的**：
 
-- 模组自己的显式源码（`mod/PukeyGoddessA11y/Scripts/*.lua`）、语音桥源码、安装器、打包与校验脚本、文档；
+- 模组自己的显式源码（`mod/PukeyGoddessA11y/Scripts/*.lua`）、语音桥源码、打包与校验脚本、文档；
 - `trickdata.lua` / `famrule.lua` / `staffroll.lua` 等**界面功能性数据**：酒诡卡名/等级/效果/需求、
   梵诡规则名称与效果正文、制作人员名单——这些是游戏界面上给玩家看的文字，用途是让读屏念出正确内容；
   其中制作人员名单原文为英文（与游戏内滚动字幕一致），模组不翻译人名与头衔；
@@ -515,7 +525,7 @@ licenses/                   第三方许可证原文（NVDA Controller Client，
 - 在绝大部分国家和地区，为自己使用而修改你**合法拥有**的软件通常是允许的；
   但把**修改后的软件提供给第三方**，以及**绕过技术保护措施**，
   在绝大部分国家和地区都是**不被允许的**。各国规定不尽相同，请以你所在地的法律为准。
-- 本补丁因此**不包含任何游戏资源**，只发布模组代码、语音桥源码、安装器与文档；
+- 本补丁因此**不包含任何游戏资源**，只发布模组代码、语音桥源码与文档；
   安装包中不含游戏本体、不含任何游戏资源，也**不随包分发任何游戏文件**。
 - 模组是 UE4SS 运行时加载的 Lua 脚本与独立语音桥，**不修改、不替换、不再分发游戏文件**，
   **不绕过任何技术保护措施**；它只是读取游戏运行时已经持有的文本与数据，
