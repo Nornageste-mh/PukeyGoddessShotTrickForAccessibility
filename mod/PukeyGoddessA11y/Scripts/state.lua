@@ -200,7 +200,7 @@ end
 
 -- 酒瓶二选一的左半边永远是「更改」；右半边确认词会随规则变化
 -- （实测见过「就是它了」「接受」），所以拿「更改」这一侧当判据最稳。
-local CHANGE_WORDS = { '更改', 'Change', '変更' }
+local CHANGE_WORDS = { '更改', 'Change', '変更', 'チェンジ' }
 
 local function looks_like_bottle_text(text)
     if text == nil or text == '' then return false end
@@ -337,20 +337,6 @@ local function stage_ability(kind)
     return live_instance_of(STAGE_ABILITY[kind], 'PersistentLevel')
 end
 
--- 缓存 150ms：这个判定一拍里会被问很多次，没必要每次都扫一遍对象表。
-local stage_cache = { ms = -1, kind = nil, ok = false }
-
-local function stage_now()
-    local now = U.clock_ms()
-    if stage_cache.ok and now - stage_cache.ms < 150 then return stage_cache.kind end
-    local kind = nil
-    -- 同一帧里两件能力都活着的窗口里，规则牌是后出现、正在等玩家的那个。
-    if stage_ability('rule') ~= nil then kind = 'rule'
-    elseif stage_ability('bottle') ~= nil then kind = 'bottle' end
-    stage_cache.ms, stage_cache.kind, stage_cache.ok = now, kind, true
-    return kind
-end
-
 local function chooser_index(w)
     local p = U.path_of(w) or ''
     return tonumber(p:match('_(%d+)$')) or -1
@@ -368,6 +354,60 @@ local function newest_chooser()
     return best
 end
 
+-- WB_Choise 文案判板：规则牌右键是「接受」，酒瓶右键是「就是它了」，左键都是「更改」。
+-- 能力实例会在 PersistentLevel 里残留几十秒（09:55、10:10 多次实测：瓶板被误判成
+-- 规则牌，三瓶酒不念、B 还去按旧的规则确认框），所以先用「可见确认框上写着什么」
+-- 判板，能力实例只作兜底。
+local function chooser_kind(w)
+    if w == nil then return nil end
+    local F = focus_mod()
+    local t = F ~= nil and U.trim(F.text_of(w) or '') or ''
+    if t == '' then return nil end
+    for mark in pairs(RULE_MARK) do
+        if t:find(mark, 1, true) then return 'rule' end
+    end
+    if looks_like_bottle_text(t) then return 'bottle' end
+    return nil
+end
+
+-- 当前正在等的确认框是规则牌还是酒瓶板：优先导航焦点所在的那块，其次最新可见那块。
+-- 焦点不在确认框上时（刚切屏、焦点还没落位）仍看一眼最新可见的框。
+local function visible_chooser_kind()
+    local w = active_choice() or newest_chooser()
+    local k = chooser_kind(w)
+    if k ~= nil then return k end
+    local nw = newest_chooser()
+    if nw ~= nil and nw ~= w then return chooser_kind(nw) end
+    return nil
+end
+
+-- 缓存 150ms：这个判定一拍里会被问很多次，没必要每次都扫一遍对象表。
+local stage_cache = { ms = -1, kind = nil, ok = false }
+
+local function stage_now()
+    local now = U.clock_ms()
+    if stage_cache.ok and now - stage_cache.ms < 150 then return stage_cache.kind end
+    local kind = visible_chooser_kind()
+    if kind == nil then
+        -- 没有可读的确认框（动画首帧/文字还没刷出来）才退回能力实例。
+        -- 12:33/12:34 实测：两个能力实例都会残留——瓶板阶段 SuggestChangeRules 也活着、
+        -- 规则屏阶段 PlayDrinkToBoard 也活着——所以能力只能当旁证，不能当主证：
+        -- 规则必须看到规则界面（SuggestFamRule 可见），酒瓶必须看到桌上的酒瓶；
+        -- 都不是就返回 nil（宁可晚一秒报阶段，也不要在回合转场误报「规则牌」）。
+        local rule_ui = false
+        for _, w in ipairs(all_instances('WB_MainGame_SuggestFamRule_C')) do
+            if visible_of(w) == true then rule_ui = true break end
+        end
+        if rule_ui then
+            kind = 'rule'
+        elseif stage_ability('bottle') ~= nil and #(M.bottles() or {}) > 0 then
+            kind = 'bottle'
+        end
+    end
+    stage_cache.ms, stage_cache.kind, stage_cache.ok = now, kind, true
+    return kind
+end
+
 local function chooser_inventory()
     local F = focus_mod()
     local parts = {}
@@ -381,15 +421,25 @@ local function chooser_inventory()
 end
 
 -- 当前板上该按的那块控件，以及是哪个板（'rule' / 'bottle'）。
+-- 先认「按文案判出来的那块可见确认框」，再退到能力实例保存的 WB_Choise 字段，
+-- 最后才用最新的可见框。旧实现先拿能力字段：瓶板被误判规则时 B 会去按旧规则框
+-- （甚至已隐藏的旧框），酒瓶确认就落空了。
 local function stage_chooser(kind)
     kind = kind or stage_now()
     if kind == nil then return nil, nil, nil end
     local ab = stage_ability(kind)
     local w = nil
-    if ab ~= nil then
+    local fa = active_choice()
+    if fa ~= nil and visible_of(fa) ~= false and chooser_kind(fa) == kind then w = fa end
+    if w == nil then
+        local nw = newest_chooser()
+        if nw ~= nil and chooser_kind(nw) == kind then w = nw end
+    end
+    if w == nil and ab ~= nil then
         for _, key in ipairs({ 'WB_Choise', 'WB Choise', 'WBChoise', 'Choise' }) do
             local cand = U.safe(function() return ab[key] end, nil)
-            if cand ~= nil and U.safe(function() return cand:IsValid() end, false) == true then
+            if cand ~= nil and U.safe(function() return cand:IsValid() end, false) == true
+                and visible_of(cand) ~= false then
                 w = cand break
             end
         end
@@ -620,7 +670,13 @@ function M.phase(items)
     items = items or ui_items()
     local glasses = M.glasses()
     -- 选卡阶段优先：卡牌界面开着时，桌上的杯子和残留的选杯引导都不代表「在选杯」。
-    if trick_active() then return 'trick' end
+    -- 技能卡选杯屏（查验/祈祷/砸杯…）顶部也是「返回」按钮（trick_active 为真），
+    -- 但桌上摆的是三杯、没有手牌：它既不是选卡（B 不该用卡），也不是本回合的
+    -- 选杯（Z/X/C 不该喝），单独一档 effect_glass。
+    if trick_active() then
+        if M.effect_glass_stage() then return 'effect_glass' end
+        return 'trick'
+    end
     -- 对决准备/弃牌同理：手牌界面里按 Z/X/C 不能落到杯子上去。
     local okp, prep_mod = pcall(require, 'prep')
     if okp and prep_mod ~= nil and type(prep_mod.visible) == 'function' then
@@ -775,19 +831,64 @@ local function tidy(text)
     return U.trim(t)
 end
 
--- 规则牌正文：CurrentFamRule 下的文字（实测「每回合…」这类）。自动播报和 U 共用，
--- 避免两处各拼一份、口径漂移。
+-- 规则牌的名字与正文：规则牌阶段（WB_MainGame_SuggestFamRule 的 Dialogue）和选酒阶段
+-- 左上角的 CurrentFamRule 都可能显示，两处都收。名字/正文用离线 FamRule 表归一成
+-- 本地化的「双倍；获得的硬币…」：19:46 实机 F2 证实，规则牌上只读得到正文（在
+-- SuggestFamRule 的 Dialogue 里），「双倍」这种名字与「更改规则」标题读不到控件文本；
+-- 旧实现只收 CurrentFamRule，规则牌阶段拿不到任何文字，只剩一句「B 接受」。
+-- 自动播报和 U 共用这一份，避免两处各拼一份、口径漂移。
 local function rule_texts(items)
-    local out, seen = {}, {}
+    local raw, seen = {}, {}
     for _, item in ipairs(items) do
         local owner = item.owner or ''
-        if owner:find('CurrentFamRule', 1, true) then
-            local v = tidy(item.text or '')
-            if v ~= '' and not U.is_placeholder(v) and not seen[v] then
-                seen[v] = true
-                out[#out + 1] = v
+        local v = tidy(item.text or '')
+        if (owner:find('SuggestFamRule', 1, true) or owner:find('CurrentFamRule', 1, true))
+            and v ~= '' and not U.is_placeholder(v) and not seen[v] then
+            seen[v] = true
+            raw[#raw + 1] = v
+        end
+    end
+    if #raw == 0 then return {} end
+    local fam = require('famrule')
+    local name, body, rest = nil, nil, {}
+    for _, v in ipairs(raw) do
+        if v ~= '更改规则' then
+            local id = fam.find(v)
+            if id ~= nil then
+                local r = fam.get(id)
+                if r ~= nil then
+                    if name == nil and r.name ~= '' then name = r.name end
+                    if body == nil and r.desc ~= '' then body = r.desc end
+                end
+            else
+                local by_desc = fam.name_for_desc and fam.name_for_desc(v) or nil
+                if by_desc ~= nil then
+                    if name == nil then name = by_desc end
+                    if body == nil then body = v end
+                else
+                    local b = fam.body_of(v)
+                    if b ~= nil and b ~= '' then
+                        if body == nil then body = b end
+                    else
+                        rest[#rest + 1] = v
+                    end
+                end
             end
         end
+    end
+    -- 正文自带句号（「…默认度数为 9。」），模板还会再加一句号，会念成「9。。B 接受」。
+    if body ~= nil then body = body:gsub('。$', '') end
+    local out = {}
+    if name ~= nil and name ~= '' then
+        out[#out + 1] = name
+        if body ~= nil and body ~= '' then out[#out + 1] = body end
+    elseif body ~= nil and body ~= '' then
+        out[#out + 1] = body
+    end
+    -- 认不出名字时保留读到的原文（例如只剩「梵诡」这种标签）；认出名字后不把
+    -- 「梵诡」这类标签混进规则句里（「梵诡」是魔女技名，不是规则名）。
+    if name == nil then
+        for _, v in ipairs(rest) do out[#out + 1] = v end
     end
     return out
 end
@@ -1401,9 +1502,25 @@ function M.read_board()
     end
 
     local phase = M.phase(items)
+    -- 技能卡选杯屏（查验/祈祷/砸杯…）：三杯是「技能目标」，不能念真实度数；
+    -- 只报当前高亮（未翻开 = 未知酒）和操作提示，高亮由 tick 继续跟读。
+    if phase == 'effect_glass' then
+        local text = L.t('effect_glass_hint')
+        local gs = M.glasses() or {}
+        local fi, fitem = nil, nil
+        if #gs > 0 then fi, fitem = M.focused_glass(gs) end
+        if fi ~= nil then text = text .. L.t('glass_focus', glass_text(fitem, fi)) end
+        S.speak(text)
+        U.log('state: effect glass %s', text)
+        return text
+    end
     -- 查验技能进行中：不论当前被判成哪个阶段，都不能把三杯的数据念出来。
     if M.checking_alcohol() then
         local text = L.t('glass_check_pick')
+        local gs = M.glasses() or {}
+        local fi, fitem = nil, nil
+        if #gs > 0 then fi, fitem = M.focused_glass(gs) end
+        if fi ~= nil then text = text .. L.t('glass_focus', glass_text(fitem, fi)) end
         S.speak(text)
         U.log('state: checking alcohol')
         return text
@@ -1504,16 +1621,8 @@ function M.read_board()
         local k_a = (CFG.keys and CFG.keys.accept) or 'B'
         local k_r = (CFG.keys and CFG.keys.reroll) or 'V'
         if #rule > 0 then
-            -- 规则牌只有名字（「梵诡 / ダブル」），效果正文不在任何控件里。
-            -- 正文从离线数据 DA_LocalizeTextData_FamRule 取（A3）。
-            local text = table.concat(rule, '，')
-            local fam = require('famrule')
-            local body = nil
-            for _, t in ipairs(rule) do
-                body = body or fam.body_of(t)
-            end
-            if body ~= nil and body ~= '' then text = text .. '；' .. body end
-            parts[#parts + 1] = L.t('rule_line', text, k_a, k_r)
+            -- rule_texts 已归一成「名字；正文」：规则牌上只读得到正文，名字按 FamRule 表反查。
+            parts[#parts + 1] = L.t('rule_line', table.concat(rule, '；'), k_a, k_r)
         else
             parts[#parts + 1] = L.t('phase_rule', k_a, k_r)
         end
@@ -1615,25 +1724,46 @@ end
 -- 选杯：游戏原生的键盘做法是「方向键在杯子之间移动高亮（数值或问号跟着亮），
 -- 空格或回车喝掉」；鼠标点一下等于立刻喝。模组不替游戏做选择，只负责
 -- 把「第几杯、什么酒、怎么喝」念清楚。Z / X / C 保留为「读第 N 杯」的信息键。
+-- 技能卡选杯屏（查验 / 祈祷 / 砸杯 / 双杯…）：三杯在桌上、顶部是「返回」按钮，
+-- 游戏在等你选一杯「技能目标」。它和「本回合喝哪杯」不是一回事：Z/X/C 不能走喝杯
+-- 分支（否则把技能目标当成酒喝掉），而 A/D 移动的杯子高亮又必须念出来。
+-- 实测（12-16 09:37–09:48）查验屏：trick.active()=true（返回按钮可见）、
+-- prep.visible()=false、桌上 3 杯全未知；游戏原生只认鼠标点杯（回车无效），
+-- 点杯走 BP_Glass:Select(player)；「返回」就挂在这块 WB_Common_TrickCancelButton 上。
+function M.effect_glass_stage()
+    if require('prep').visible() then return false end
+    if not trick_active() then return false end
+    return #(M.glasses() or {}) > 0
+end
+
 -- 查验技能的真实行为（GA_SkillEffect_SelectGlass_CheckGlassAlcohol）：
--- 它把所有杯子的 WaitSelectForSkill 置 true，然后监听 OnSelected，选中的那杯
--- OpenToPlayer(true) → 游戏画面上那杯的度数翻开；技能结束时把标志复位。
--- 所以「是否在查验」直接读杯子自己的标志，不再按能力实例判断（能力对象会残留，
--- 旧写法是用户反馈「查验用过一次之后 Z/X/C 永远提示正在查验」的根因）。
+-- SetSelectionEnabled(true) 后在桌上选杯，选中的那杯 OpenToPlayer(true) → 度数翻开。
+-- 能力实例不在 /Engine/Transient 而在 PersistentLevel 的导演对象上（12-16 实测），
+-- 旧写法只找 Transient 永远找不到；现在先认「技能卡选杯屏」再认能力，双保险。
 function M.checking_alcohol()
-    -- 只看“查验技能的能力实例是否还活着”。杯子上的 WaitSelectForSkill 在技能结束后
-    -- 仍会保留，用它判断会把整个回合都当成查验中（用户实测：方向键不播报、Z/X/C 不报度数）。
+    if not M.effect_glass_stage() then return false end
     local ok, list = pcall(function() return FindAllOf('GA_SkillEffect_SelectGlass_CheckGlassAlcohol_C') end)
     if ok and type(list) == 'table' then
         for _, a in ipairs(list) do
-            local p = U.path_of(a)
-            if p ~= nil and p:find('/Engine/Transient', 1, true)
-                and U.safe(function() return a:IsValid() end) then
-                return true
-            end
+            if U.safe(function() return a:IsValid() end) == true then return true end
         end
     end
     return false
+end
+
+-- B：确认当前高亮的杯子（技能卡选杯屏用）。原生只认鼠标点杯，键盘玩家靠这里补上。
+function M.take_glass_focused()
+    local glasses = M.glasses() or {}
+    if #glasses == 0 then
+        S.speak(L.t('glass_none_shown'), 'ui')
+        return false
+    end
+    local fi = M.focused_glass(glasses)
+    if fi == nil then
+        S.speak(L.t('glass_none_focused'), 'ui')
+        return false
+    end
+    return M.take_glass(fi)
 end
 
 function M.show_glass(idx)
@@ -1687,7 +1817,10 @@ function M.take_glass(idx)
     -- 只在「游戏真的在等选杯」时允许：Select(player) 会真的喝。
     -- 选卡/对决准备/弃牌界面里按 Z/X/C 绝不能碰杯子——之前没有这层检查，
     -- 卡牌界面里连按 ZXC 会把 Select 广播出去，等卡牌结算后白喝两杯（用户实测）。
-    if trick_active() then
+    -- 技能卡选杯屏（查验/祈祷/砸杯…）：Z/X/C 选的是技能目标，不是本回合喝的酒；
+    -- 不能走 trick 的「不能选杯」分支，后面按 effect 分支单独处理。
+    local effect = M.effect_glass_stage()
+    if trick_active() and not effect then
         U.log('take_glass: blocked by trick phase (idx=%d)', idx)
         S.speak(L.t('glass_not_now'), 'ui')
         return false
@@ -1702,7 +1835,7 @@ function M.take_glass(idx)
             return false
         end
     end
-    if not (select_glass_active() or glass_guide_shown()) then
+    if not (select_glass_active() or glass_guide_shown() or effect) then
         U.log('take_glass: blocked, glass stage not active (idx=%d guide=%s)', idx, tostring(glass_guide_shown()))
         U.log('take_glass: diag %s', M.diag_glass())
         S.speak(L.t('glass_not_now'), 'ui')
@@ -1725,7 +1858,7 @@ function M.take_glass(idx)
         return false
     end
     local checking = M.checking_alcohol()
-    if glass_picked and not checking then
+    if glass_picked and not checking and not effect then
         S.speak(L.t('glass_already'), 'ui')
         return false
     end
@@ -1745,19 +1878,44 @@ function M.take_glass(idx)
     end
     U.log('state: select glass %d via Select(player)', idx)
     if checking then
-        -- 查验：选中的那杯会被 OpenToPlayer(true) 翻开，等半秒再按界面真实状态念。
-        ExecuteWithDelay(600, function()
+        -- 查验：选中的那杯会被 OpenToPlayer(true) 翻开，但游戏约 5 秒后才翻开
+        -- （12:16 实测：11:58:15 按 B → 11:58:20「Burn。」→ 11:58:21 才 opened）。
+        -- 旧实现只在 600ms 看一次，那时还没翻开，于是只念一句「正在查验」、从不报结果。
+        -- 改成轮询界面真实状态：一翻开就报「查验结果」，最多等 8 秒。
+        local tries = 0
+        local function poll_check()
+            tries = tries + 1
             local now = M.glasses()
             local item = now[idx]
             if item ~= nil and item.opened then
-                local text = L.t('glass_checked', glass_text(item, idx))
-                S.speak(text)
-                U.log('state: %s', text)
+                -- 晚 0.9 秒再报：让「Burn。」那句台词先说完，免得被结果掐掉。
+                ExecuteWithDelay(900, function()
+                    local cur = M.glasses()[idx]
+                    local text = L.t('glass_checked', glass_text(cur or item, idx))
+                    S.speak(text)
+                    U.log('state: %s', text)
+                end)
+                return
+            end
+            if tries < 27 then
+                ExecuteWithDelay(300, poll_check)
             else
                 S.speak(L.t('glass_check_pick'), 'ui')
+                U.log('state: check result not opened (waited %d ms)', tries * 300)
             end
+        end
+        ExecuteWithDelay(300, poll_check)
+        S.speak(L.t('effect_glass_picked', idx), 'ui')
+        return true
+    end
+    if effect then
+        -- 其它技能卡选杯（祈祷/砸杯/双杯…）：这杯是技能目标，不是本回合要喝的酒；
+        -- 不置 glass_picked，否则接下来真正的选杯会被「这一杯已经选好了」拦下。
+        ExecuteWithDelay(700, function()
+            local text = L.t('effect_glass_picked', idx)
+            S.speak(text)
+            U.log('state: %s', text)
         end)
-        S.speak(L.t('glass_check_pick'), 'ui')
         return true
     end
     glass_picked = true
@@ -1776,6 +1934,9 @@ end
 -- 选杯阶段的高亮变化由游戏自己处理（左右方向键），模组只跟踪 IsFocused
 -- 并在切换时补一句「当前第 N 杯」，这样盲人按方向键也能知道选到了哪杯。
 local last_glass_focus = nil
+-- 规则牌阶段「当前这句规则」的签名：牌面内容变了（按 V 换了一张、正文刚刷出来）
+-- 时要补念——阶段名没变时 observe 会提前 return，必须单独看签名。
+local last_rule_sig = nil
 -- 阶段播报用的三杯快照；离开选杯阶段时清掉。
 local glass_snapshot = nil
 local glass_wait_count = 0
@@ -1786,6 +1947,9 @@ local settle_pending = false
 -- 结算后先等「第 N 轮」那句话出来，再报酒瓶：否则「第 2 轮」会落在酒瓶后面。
 -- await_round 由 round_line 成功播报时清掉；settle_until 只是兜底（万一回合号一直没刷新）。
 local await_round = false
+local await_round_since = 0
+-- 第一次看到「等轮次句」的瓶板时刻：从这时起算兜底，规则屏会拖很久。
+local await_round_defer = nil
 local settle_until = 0
 local round_hold_until = 0
 -- limbo 观测：倒完酒之后长时间没有任何「能操作」的证据、台词也不变，就是可疑状态。
@@ -1812,19 +1976,16 @@ function M.tick()
         if ok and type(items) == 'table' then M.observe(items) end
     end
     -- 选杯阶段的高亮会随方向键移动，念出来盲人才能知道现在选的是哪杯。
-    -- 查验技能那一屏例外：三杯都是问号，念了就是透视。
+    -- 技能卡选杯屏（查验/祈祷/砸杯…）同样要念：那一屏高亮的是「技能目标」，
+    -- 三杯没翻开时 glass_text 只会说「未知酒」，不会泄密度数。
     if CFG.glass_tick == false then return end
-    if M.checking_alcohol() then
-        last_glass_focus = nil
-        return
-    end
-    if not glass_guide_shown() then
+    if not (glass_guide_shown() or M.effect_glass_stage()) then
         last_glass_focus = nil
         -- 不要在这里清 glass_picked：引导控件会闪烁，清了同一回合就能重复选杯
         -- （用户实测 Z/X/C 连按会白喝两杯）。清标记交给回合号变化。
         return
     end
-    if glass_picked then
+    if glass_picked and not M.effect_glass_stage() then
         -- 已经选过一杯，等魔女选杯/乾杯，屏幕上的高亮不再念（避免两杯都报成"当前"）。
         last_glass_focus = nil
         return
@@ -1832,7 +1993,11 @@ function M.tick()
     local glasses = M.glasses()
     if #glasses == 0 then return end
     local idx, item = M.focused_glass(glasses)
-    if idx == nil then return end
+    if idx == nil then
+        -- 焦点移到「返回/跳过」等非杯子按钮：清掉记录，移回杯子时才会再念一次。
+        last_glass_focus = nil
+        return
+    end
     local key = tostring(idx) .. ':' .. tostring(item.id)
     if key == last_glass_focus then return end
     last_glass_focus = key
@@ -1857,6 +2022,9 @@ function M.observe(list)
     choice = choice_info(list) ~= nil
     local rule = has_rule_marker(list)
     local bottle = has_bottle_marker(list)
+    -- 技能卡选杯屏：顶部有「返回」按钮（trick_active 为真），但桌上摆的是杯子；
+    -- 它不是选卡、也不是本回合的选杯，单独一档。
+    local effect_ui = M.effect_glass_stage()
     -- 选卡/准备界面有自己的播报（trick.tick / prep.tick），这里不要抢话。
     local trick_ui = trick_active()
     local prep_ui = false
@@ -1871,7 +2039,9 @@ function M.observe(list)
     -- 以前「桌上只要还有杯子就报选杯」，会在倒酒动画、准备屏里误报
     -- 「按 Z/X/C 喝」；09:13 与 11:02 两次卡死现场听到的正是这句。
     local phase
-    if trick_ui or prep_ui then
+    if effect_ui then
+        phase = 'effect_glass'
+    elseif trick_ui or prep_ui then
         phase = ''
     elseif guide then
         phase = 'glass'
@@ -1912,7 +2082,9 @@ function M.observe(list)
     end
     if phase ~= 'story' then U.choice_visible = false end
     -- 喝完离开选杯：等动画结算完，补一句「本回合两边醉度」，再放行下一阶段。
-    if last_phase == 'glass' and phase ~= 'glass' then
+    -- 只调度一次：settle_pending 期间 last_phase 仍是 'glass'，不加这个判断每个 tick 都会再排一个 settle_try
+    -- （13:37:22 与 13:37:24 实测「本回合结束」念了两遍）。
+    if last_phase == 'glass' and phase ~= 'glass' and not settle_pending then
         glass_snapshot = nil
         glass_wait_count = 0
         -- 喝完这一杯就进入结算/下一回合：选杯标记必须清掉，否则下一轮 Z/X/C
@@ -1920,6 +2092,8 @@ function M.observe(list)
         glass_picked = false; glass_picked_idx = nil
         settle_pending = true
         await_round = true
+        await_round_since = U.clock_ms()
+        await_round_defer = nil
         settle_until = U.clock_ms() + 4000
         -- 结算数字要等动画：固定 1.2 秒读到的可能是旧值（S5），报错数字比不报更糟。
         -- 做法：先记基线，再每 300ms 轮询，读到「和基线不同」或超 10 次才开口。
@@ -1964,10 +2138,12 @@ function M.observe(list)
         if rl ~= nil and rl ~= '' and CFG.phase_tick ~= false then
             S.speak(rl)
             await_round = false
+            await_round_defer = nil
             -- 新回合：选杯标记归零（上一杯已经喝掉了）。
             glass_picked = false; glass_picked_idx = nil
             -- 新回合的三瓶酒要重报一次：阶段名没变，但内容是新的。
-            last_phase = ''
+            -- 但瓶板若已念过（await_round 兜底超时后先报了），就不能清，否则轮次句念完再报一遍。
+            if last_phase ~= 'bottle' then last_phase = '' end
             -- 但回合句本身要先念完：桥没有队列，下一条会直接掐掉它。
             -- 按句子长度估个读播时长，别用固定 3.5 秒拍脑袋。
         round_hold_until = U.clock_ms() + 1200 + math.floor(#rl / 3) * 90
@@ -1975,11 +2151,30 @@ function M.observe(list)
         end
     end
     if U.clock_ms() < round_hold_until then
-        last_phase = ''
+        if last_phase ~= 'bottle' then last_phase = '' end
         return
     end
+    -- 规则牌阶段内容变了（按 V 换了一张、正文刚刷出来）要补念：
+    -- 阶段名没变时下面的 `phase == last_phase` 会直接 return，所以单独看签名。
+    if phase == 'rule' and last_phase == 'rule' then
+        local sig = table.concat(rule_texts(list or ui_items() or {}), '；')
+        if sig ~= '' and sig ~= last_rule_sig then
+            last_rule_sig = sig
+            local k_a = (CFG.keys and CFG.keys.accept) or 'B'
+            local k_r = (CFG.keys and CFG.keys.reroll) or 'V'
+            local txt = L.t('phase_rule_text', sig, k_a, k_r)
+            if CFG.phase_tick ~= false then S.speak(txt) end
+            U.log('state: phase=rule %s', txt)
+        end
+        return
+    end
+    -- 刚喝完、回合句还没出来（await_round）：桌上留下的那杯是「正在喝」的，
+    -- 不是倒好了等选杯（13:23:28 实测误报「三杯酒已经倒好」）。
+    if await_round and phase == 'pour' then return end
     if phase == '' or phase == last_phase then return end
     last_phase = phase
+    -- 离开规则牌阶段后清掉签名：下一张规则牌（哪怕同名）应当重新播报、重新去重。
+    if phase ~= 'rule' then last_rule_sig = nil end
     if CFG.phase_tick == false then return end
     local said
     if phase == 'glass' then
@@ -2013,7 +2208,8 @@ function M.observe(list)
                         local nm = name_of(item)
                         if nm == '' then nm = L.t('glass_n', i) end
                         sig[#sig + 1] = string.format('%s@%.0f', nm, item.x or 0)
-                        list[#list + 1] = nm .. ' ' .. L.t('alcohol', tostring(item.alcohol))
+                        -- 已翻开的杯子也带「第 N 杯」编号（之前只有未知杯带，像两套格式）。
+                        list[#list + 1] = glass_text(item, i)
                     end
                 end
                 local joined = table.concat(sig, '|')
@@ -2047,10 +2243,18 @@ function M.observe(list)
         local k_a = (CFG.keys and CFG.keys.accept) or 'B'
         local k_r = (CFG.keys and CFG.keys.reroll) or 'V'
         local rule = rule_texts(list or ui_items() or {})
+        local sig = #rule > 0 and table.concat(rule, '；') or nil
+        -- 同一张规则牌不重复念：settle_try 会把 last_phase 清成 ''，随后同一条规则
+        -- 又会走一次「阶段变化」分支（12:34:42 与 12:34:45 实测播了两遍）。
+        if sig ~= nil and sig == last_rule_sig then
+            last_rule_sig = sig
+            return
+        end
         -- 规则正文必须自动念（S6）：改的是这一局算法，要求玩家没听到规则就按 B
         -- 等于签没读过的合同；「按 U 才能知道」还得先猜到 U 能问。
+        last_rule_sig = sig
         if #rule > 0 then
-            said = L.t('phase_rule_text', U.trim(table.concat(rule, '，')), k_a, k_r)
+            said = L.t('phase_rule_text', sig, k_a, k_r)
         else
             said = L.t('phase_rule', k_a, k_r)
         end
@@ -2058,11 +2262,17 @@ function M.observe(list)
     elseif phase == 'bottle' then
         -- 到酒瓶阶段说明上一杯已经喝完：选杯标记归零（新一轮的 Z/X/C 才能用）。
         glass_picked = false; glass_picked_idx = nil
-        -- 刚喝完的这一两秒里回合号还没刷新：等「第 N 轮」那句话先说，再报酒瓶。
-        if await_round and U.clock_ms() < settle_until then
-            last_phase = ''
-            return
+        -- 刚喝完：先等「第 N 轮」那句话。round_line 可能比酒瓶板晚：13:23:36 先报了瓶、
+        -- 13:23:43 又报一遍；接过规则屏时轮次句可能晚 60 秒以上，13:30:56 先报旧瓶、
+        -- 13:31:03 又报新瓶。只从「第一次看到等轮次的瓶板」起算兜底 20 秒。
+        if await_round then
+            if await_round_defer == nil then await_round_defer = U.clock_ms() end
+            if U.clock_ms() < await_round_defer + 20000 then
+                last_phase = ''
+                return
+            end
         end
+        await_round_defer = nil
         local list = M.bottles() or {}
         if #list > 0 then
             local parts = {}
@@ -2080,6 +2290,19 @@ function M.observe(list)
         -- 三杯倒在桌上、但选杯能力还没出现：这是倒酒动画和过场的窗口。
         -- 只说「等游戏开门」，不说喝法——说了玩家按 Z/X/C 只会被拒。
         said = L.t('pour_wait', (CFG.keys and CFG.keys.board) or 'U')
+        S.speak(said)
+    elseif phase == 'effect_glass' then
+        -- 技能卡选杯（查验/祈祷/砸杯/双杯…）：先说明这是选「技能目标」而不是喝哪杯，
+        -- 再报当前高亮；三杯未翻开时 glass_text 只说「未知酒」，不泄密度数。
+        local gs = M.glasses() or {}
+        local fi, fitem = nil, nil
+        if #gs > 0 then fi, fitem = M.focused_glass(gs) end
+        local txt = L.t('effect_glass_hint')
+        if fi ~= nil then
+            txt = txt .. L.t('glass_focus', glass_text(fitem, fi))
+            last_glass_focus = tostring(fi) .. ':' .. tostring(fitem.id)
+        end
+        said = txt
         S.speak(said)
     else
         local ci = choice_info(list)

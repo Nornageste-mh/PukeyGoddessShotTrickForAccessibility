@@ -236,6 +236,11 @@ bind(key_of('credits_next'), key_name('credits_next'), function() credits_page(1
 
 -- B/V：酒瓶阶段的方向键替代（键盘焦点不跟着走，所以直接调控件的回调）
 bind_game(key_of('accept'), key_name('accept'), function()
+    -- 技能卡选杯屏（查验/祈祷/砸杯…）：B 确认当前高亮的杯子（原生只认鼠标点杯）。
+    if State.effect_glass_stage() then
+        State.take_glass_focused()
+        return
+    end
     -- 技能卡阶段：B 是「使用选中的卡」。
     if Trick.active() then
         local ok, msg = Trick.use()
@@ -267,6 +272,11 @@ end)
 
 -- Z/X/C：技能卡阶段选第 1/2/3 张；选杯阶段喝第 N 杯；弃牌界面改为选第 1/2/3 张弃牌。
 local function glass_or_discard(n)
+    -- 技能卡选杯屏（查验/祈祷/砸杯…）：Z/X/C 选第 N 杯「技能目标」，不是选卡。
+    if State.effect_glass_stage() then
+        State.take_glass(n)
+        return
+    end
     if Trick.active() then
         local ok, msg = Trick.select(n)
         S.speak(msg, 'ui', true)
@@ -370,6 +380,12 @@ end)
 -- Backspace：取消弹窗（只走“否/取消/返回”分支）。
 -- 弹窗里按 Enter 会同时激活下面的菜单按钮，弹窗关了又立刻重开；取消键绕开这个坑。
 bind(key_of('modal_cancel'), key_name('modal_cancel'), function()
+    -- 技能卡选杯屏：Backspace 是「返回/取消这次选杯」。
+    if State.effect_glass_stage() then
+        Trick.skip()
+        S.speak(L.t('effect_glass_cancel'), 'ui', true)
+        return
+    end
     -- 技能卡阶段：Backspace 是「不出卡，直接继续」。
     if Trick.active() then
         local ok, msg = Trick.skip()

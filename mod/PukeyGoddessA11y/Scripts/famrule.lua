@@ -29,11 +29,15 @@ M.items = {
     [19] = { name = { "トリック税", "Trick Tax", "诡计税", "把戲稅" }, desc = { "酩酊トリックカードの使用にコインが必要になる", "Drunken Deception cards will require coins to use.", "使用酒诡卡将需要消耗硬币。", "使用醉酒把戲卡需要硬幣。" } },
 }
 
--- 归一化：去空白与标点，只留文字，用来把“界面显示的名字”对回 id。
+-- 归一化：去空白与标点（含全角标点），只留文字，用来把“界面显示的名字/正文”对回 id。
+-- 全角标点要逐个替换：Lua 的 [%p] 只认 ASCII 标点，多字节字符不能混进字符类。
+local STRIP_PUNCT = { '。', '、', '，', '；', '：', '！', '？', '「', '」', '『', '』',
+    '（', '）', '《', '》', '・', '…', '—', '“', '”', '‘', '’' }
 local function norm(s)
     s = tostring(s or '')
     s = s:gsub('%s+', '')
     s = s:gsub('[%p]', '')
+    for _, ch in ipairs(STRIP_PUNCT) do s = s:gsub(ch, '') end
     return s
 end
 
@@ -89,6 +93,23 @@ function M.name_of(text)
     local name = column(M.items[id].name)
     if name == '' then return nil end
     return name
+end
+
+-- 规则牌上只读得到效果正文（「双倍」「地狱生命之水」这些名字控件读不到）：
+-- 按正文反查本地化名字。归一化后互相包含即算命中，取正文最长的一条（防短句误配）。
+function M.name_for_desc(text)
+    local n = norm(text)
+    if n == '' then return nil end
+    local best, best_len = nil, 0
+    for _, item in pairs(M.items) do
+        local d = norm(column(item.desc))
+        if d ~= '' and (n:find(d, 1, true) or d:find(n, 1, true)) then
+            local name = column(item.name)
+            if #d > best_len then best, best_len = name, #d end
+        end
+    end
+    if best == '' then return nil end
+    return best
 end
 
 -- “名字；正文”；名字拿不到就给正文。

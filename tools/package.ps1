@@ -8,7 +8,7 @@
 #
 # 用法：
 #   pwsh -File tools\package.ps1
-#   pwsh -File tools\package.ps1 -Version 0.0.7-alpha -BridgeDir "D:\...\dist\bridge-sc"
+#   pwsh -File tools\package.ps1 -Version 0.0.8-alpha -BridgeDir "D:\...\dist\bridge-sc"
 #
 # 依赖：
 #   - 语音桥 exe：-BridgeDir 目录下需有 SpeechBridge.exe 与 nvdaControllerClient.dll
@@ -19,7 +19,7 @@
 #   SHA256SUMS.txt（包内）与 zip 的 SHA256（终端打印）
 
 param(
-    [string]$Version = "0.0.7-alpha",
+    [string]$Version = "0.0.8-alpha",
     [string]$BridgeDir = ""
 )
 
