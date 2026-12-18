@@ -6,12 +6,10 @@
 界面与 3D 探索用键盘操作，激活时直接调游戏自己的动作入口（按钮的绑定事件、`BP_Glass_C:Select(player)`、
 `BCS_InteractObject.StartFocus/Interacted`、`AddYawInput`），**不模拟键鼠**，没有模式键。
 
-- 当前版本：**0.0.0.8-alpha**（见 `CHANGELOG.md`；0.0.0.8 修复三处玩家反馈的问题：
-  规则牌阶段不念规则名与正文、技能卡选杯（如「查验」）不念当前高亮与查验结果、
-  第 2 回合起选酒界面不念三瓶酒的种类与度数（实为把瓶板误判成规则牌）。
-  0.0.0.7 修复换酒 `V` 金币不足仍能换、对决准备手牌行「有时读、有时不读」；0.0.0.6 修复
-  「选杯等待被误判成剧情」卡死与 `B` 接受验证链，并新增「倒酒」相位与 limbo 观测。
-  判定、已验证范围与遗留见下面的「交互形态判定摘要」）
+- 当前版本：**0.0.0.9-alpha**（见 `CHANGELOG.md`；0.0.0.9 优化用户体验，修正已知错误：
+  重构 3D 探索交互过滤与障碍预警、补全灵魂 BUFF/技能解锁/中期升级结算等正文自动朗读、
+  升级语音桥支持四级优先级原生排队并修复对局按钮导航与菜单回声。
+  更早的 0.0.0.8–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
 
 > ## 🎮 关于本作
 >
@@ -150,6 +148,9 @@
   方向键、边缘提示与按钮朗读全部有播报；酒瓶 `B` 接受、规则牌 `B` 接受、`V` 换酒（金币 366→6，
   价格为 90 时被守卫拦下且余额未再减少）、选杯 `Z` 后多按 `X`/`C` 不再多喝；
   选杯高亮跟读（用 `A`/`D` 移动高亮时逐次念「当前选中：第 N 杯，…」，`a11y.log` 12:48 段记录）；
+- **2026-12-18 0.0.0.9 实机**：3D 探索三档过滤、分房间提示、转向准星、`approach_wall` 遇障预警、
+  灵魂 BUFF 选择正文与金币价格（`A`/`D` 切换朗读）、中期升级/结算屏（等级/经验/属性成长）与四级语音排队均已实机验证；
+  对局 `WB_Choise` 左右按钮最新导航修复已完成静态检查待玩家复测。
 - **2026-12-16 0.0.0.8 实机**：规则牌阶段即时念「规则牌：地狱生命之水；候选酒瓶中会混入…※默认度数为 9。B 接受…」；
   查验屏 `A`/`D` 逐个念「当前选中：第 N 杯，未知酒」，`B` 确认后约 5 秒念「查验结果：第 2 杯，地狱龙舌兰，度数 5，点数 1」；
   第 2 轮第 4→5 回合瓶板在回合句之后单次报出「三瓶：…」，倒酒/本回合结束各单次，不再误报规则牌；
@@ -164,7 +165,7 @@
   「没反应」判断（700ms 窗口 / 10 分钟静音）是经验值；抽卡、GameOver、Ending/Tips 与卡牌详情为代码完成、
   待实际对局验证；模组提示只有简中 / English / 日本語三张翻译表，繁中复用简中（其余 11 种游戏语言回退中文）；
   尚未由真实读屏用户逐界面验收；
-  中期结算/升级屏（等级/经验/醉度上限/剩余生命/`OK`）尚无专门朗读，`focus` 只报「OK」按钮，回车可继续；
+  中期结算/升级屏（等级/经验/醉度上限/剩余生命/`OK`）已在 0.0.0.9 接入自动朗读；
   模组对游戏自身状态机卡死（limbo）只能观测与提示，不能修复。
 
 ## 安装（仅限正版玩家）
@@ -180,7 +181,7 @@
 **发布包不含安装脚本**，不需要运行任何程序或脚本。模组**不改游戏本体、不改存档**，
 只在 `ue4ss\Mods\` 下新增自己的目录，并在 `mods.txt` 里启用一行。
 
-发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.8-alpha 约 33 MB），解压后是一个
+发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.9-alpha 约 33 MB），解压后是一个
 `PukeyGoddessA11y\` 文件夹：`Scripts\`（28 个 Lua 脚本）、语音桥 `bridge\SpeechBridge.exe`（自包含，约 73 MB）与
 `bridge\nvdaControllerClient.dll`（NV Access 官方 x64 版）、`README` / `安装说明` / `常见问题`、
 `docs\` 下四份公开文档（设计说明 / 交互形态判定 / 测试问卷 / RESTORE）、`LICENSE` / `NOTICE` 与 `licenses\` 第三方许可证、
@@ -232,7 +233,7 @@ pwsh -File tools\speech-bridge\build.ps1
 # 3) NVDA 支持：把 NV Access 的 nvdaControllerClient.dll（x64）放到 tools\speech-bridge\ 或 dist\bridge-sc\
 #    没有它也能跑，会自动回退 SAPI
 # 4) 组装发布包（产出 dist\PukeyGoddessA11y\ 与 dist\PukeyGoddessA11y-v<版本>.zip）
-pwsh -File tools\package.ps1 -Version 0.0.0.8-alpha -BridgeDir dist\bridge-sc
+pwsh -File tools\package.ps1 -Version 0.0.0.9-alpha -BridgeDir dist\bridge-sc
 ```
 
 把 `dist\PukeyGoddessA11y\` 当成解压后的 `PukeyGoddessA11y\` 文件夹，按上面的步骤 2–5 手动复制与启用即可
@@ -343,7 +344,7 @@ pwsh -File tools\package.ps1 -Version 0.0.0.8-alpha -BridgeDir dist\bridge-sc
 - 卡牌详情、抽卡（`WB_MainGame_DrawCard`）、GameOver、Ending/Tips 为代码完成、**待实际对局验证**；
   难度选择、BAD END 结算、制作人员、梵诡规则正文已实机验证。
 - **尚未由真实读屏用户做逐界面验收**：目前的「已验证」来自开发者自测与玩家试用；
-  0.0.0.7 的两项修复与 0.0.0.8 的三项修复均来自玩家反馈，已由维护者实机验证，仍待更多玩家与真实读屏用户复测。
+  0.0.0.7–0.0.0.9 的修复与改进均来自玩家反馈，已由维护者与玩家部分实机验证，仍待更多玩家与真实读屏用户复测。
 - 朗读依赖语音桥：NVDA 未运行 / `nvdaControllerClient.dll` 缺失时回退 SAPI；
   SAPI 的音色由系统默认语音决定。杀毒软件若拦截 `SpeechBridge.exe`，请放行。
 - 游戏异常退出后按键失灵：先看任务管理器里有没有残留的 `SpeechBridge.exe`，结束它后重新启动游戏。
@@ -370,7 +371,7 @@ python tools\dev\check_globals.py
 # 构建语音桥（自包含单文件 exe，产出 dist\bridge-sc\SpeechBridge.exe）
 pwsh -File tools\speech-bridge\build.ps1
 # 组装发布包（dist\PukeyGoddessA11y-v<version>.zip + 包内 SHA256SUMS；zip 顶层是 PukeyGoddessA11y\ 文件夹）
-pwsh -File tools\package.ps1 -Version 0.0.0.8-alpha -BridgeDir <含 SpeechBridge.exe 与 nvdaControllerClient.dll 的目录>
+pwsh -File tools\package.ps1 -Version 0.0.0.9-alpha -BridgeDir <含 SpeechBridge.exe 与 nvdaControllerClient.dll 的目录>
 ```
 
 `tools\package.ps1` 会做一次**公开目录预检**（扫描本机路径、分析产物等字样并告警），

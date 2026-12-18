@@ -268,7 +268,7 @@ function M.tick()
     end, false)
     if at_board then hint = '；' .. L.t('modal_bottle_hint') end
     local cur = sel_now ~= nil and L.t('modal_current', sel_now) or L.t('modal_no_selection')
-    S.speak(d.text .. hint .. cur .. L.t('modal_nav_hint'), 'ui')
+    S.speak(d.text .. hint .. cur .. L.t('modal_nav_hint'), 'modal')
     U.log('modal: %s', d.text:sub(1, 120))
     return d.text
 end
@@ -377,12 +377,12 @@ end
 function M.reread()
     local d = M.current()
     if d == nil or d.text == '' then
-        S.speak(L.t('confirm_none'))
+        S.speak(L.t('confirm_none'), 'ui')
         return false
     end
     local sel = M.selection()
     local cur = sel ~= nil and L.t('modal_current', sel) or L.t('modal_no_selection')
-    S.speak(d.text .. cur .. L.t('modal_nav_hint'), 'ui')
+    S.speak(d.text .. cur .. L.t('modal_nav_hint'), 'ui', true)
     last_sig = d.class .. '|' .. d.text
     last_sel = sel
     return true

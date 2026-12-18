@@ -1,4 +1,4 @@
-# 构建公开发布包：dist\PukeyGoddessA11y-v<version>.zip
+﻿# 构建公开发布包：dist\PukeyGoddessA11y-v<version>.zip
 #
 # 说明：
 #   - 发布包 = 解压即用的 `PukeyGoddessA11y\` 文件夹（zip 顶层就是该文件夹）。
@@ -19,7 +19,7 @@
 #   SHA256SUMS.txt（包内）与 zip 的 SHA256（终端打印）
 
 param(
-    [string]$Version = "0.0.8-alpha",
+    [string]$Version = "0.0.0.9-alpha",
     [string]$BridgeDir = ""
 )
 

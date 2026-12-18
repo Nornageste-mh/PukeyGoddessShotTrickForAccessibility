@@ -1,27 +1,36 @@
--- 空间探索朗读：当前注视的可交互物 + 周围可交互物扫描。
+-- 空间探索朗读与盲人 3D 导航（真源分级 + 射线避障 + 游戏准星对齐 + 目标引导）。
 --
--- 数据来源：
---   * 3D 探索时玩家 Pawn 是 BP_Player_Search_C，位置用 K2_GetActorLocation，
---     朝向用 GetActorForwardVector；
---   * 可交互物是 BCS_InteractObject 子类（BP_InteractObjectReward_C /
---     BP_InteractObject_Rabbit_C），带 bIsFocused（当前注视）、
---     InteractActionText（查看/交谈）、InteractPointID（地点枚举）；
---   * 地点名从 EBCS_SearchModeInteractPointID 枚举取，再按界面语言查表。
+-- 数据真源（均经 KismetDump 蓝图与实机探针确认，不猜逻辑、不模拟键鼠）：
+--   * 玩家 Pawn：BP_Player_Search_C（K2_GetActorLocation / GetActorForwardVector / GetVelocity）
+--   * 探索子系统：BCS_SearchModeSubsystem（IsCanSearch / CurrentCanSearchCount / MaxSearchCount /
+--     bIsWon / bIsEventScene / GetActiveRabbitSpot）
+--   * 交互物三态分级（彻底取代旧版 dull 试错黑名单）：
+--       0. 不可交互/未激活：bHidden==true、GetActorEnableCollision()~=true（C++ SetCanInteract(false)
+--          会关闭碰撞）、bIsInteracted==true、CanAcceptInteractInput()==false；
+--       1. 跨房间/当前不可搜：不同楼层（|dZ|>250，如厕所 Z≈-435 vs 酒吧 Z≈96）、
+--          魔女房间内外不匹配（bInsideFamRoom）、或探索次数耗尽时消耗次数的奖励点；
+--       2. 当前房间此刻真正允许交互的目标：按真实字段标注类型（奖励+金币/兔子/可查看/酒桌凳子/门）；
+--       3. 此刻准星已锁定、按 E 立刻触发的唯一对象：直接读游戏技能
+--          GA_SearchMode_Player_SearchInteractObject_C 的 Current Intractable Object。
+--   * 墙壁与障碍感知：UE 原生只读射线 UKismetSystemLibrary:LineTraceSingle（腰高 Z-15 + 胸高 Z+45
+--     双高度取最小值，同时探测低矮吧台/桌子与墙壁/门框），结合位移/速度检测即时报左右可绕行方向。
 local M = {}
 
 local U = require('util')
 local S = require('speech')
 local CFG = require('config')
-
-local nearby        -- 前置声明：M.focus_nearest 定义在它之前
-local dist_text     -- 同上
-local describe_dir  -- 同上（M.table_hint 也用它）
 local L = require('lang')
--- 只在需要时取用，避免与 focus 形成加载期循环依赖。
+
 local FocusMod
 local function Focus()
     if FocusMod == nil then FocusMod = require('focus') end
     return FocusMod
+end
+
+local TurnMod
+local function Turn()
+    if TurnMod == nil then TurnMod = require('turn') end
+    return TurnMod
 end
 
 -- 地点枚举 → 中文 / 英文 / 日文
@@ -38,7 +47,7 @@ local SPOT_ZH = {
     CounterShelf = '吧台架子',
     FamWallet = '魔女的钱包',
     ToiletMirror = '厕所的镜子',
-    Stool = '凳子',
+    Stool = '酒桌凳子',
     DoorToToilet = '通往厕所的门',
     DoorToBar = '通往酒吧的门',
     KeyItemSpot00 = '关键物品点一',
@@ -74,7 +83,7 @@ local SPOT_EN = {
     CounterShelf = 'bar shelf',
     FamWallet = "witch's wallet",
     ToiletMirror = 'toilet mirror',
-    Stool = 'stool',
+    Stool = 'bar stool',
     DoorToToilet = 'door to the toilet',
     DoorToBar = 'door to the bar',
     KeyItemSpot00 = 'key item spot one',
@@ -110,7 +119,7 @@ local SPOT_JA = {
     CounterShelf = 'カウンターの棚',
     FamWallet = '魔女の財布',
     ToiletMirror = 'トイレの鏡',
-    Stool = 'スツール',
+    Stool = 'カウンター席',
     DoorToToilet = 'トイレへの扉',
     DoorToBar = 'バーへの扉',
     KeyItemSpot00 = '重要アイテム地点 1',
@@ -133,6 +142,14 @@ local SPOT_JA = {
     ToiletPaintingDoorSide = 'トイレの扉のそばの絵',
 }
 
+local DOOR_IDS = {
+    BackRoomDoor = true,
+    FamRoomDoorInside = true,
+    DoorToToilet = true,
+    DoorToBar = true,
+    BarEntrance = true,
+}
+
 local function spot_table()
     local code = L.code()
     if code == 'en' then return SPOT_EN end
@@ -140,16 +157,8 @@ local function spot_table()
     return SPOT_ZH
 end
 
-local last_focus_key = ''
 local spot_enum = nil
-
-local function prop(obj, key)
-    if obj == nil then return nil end
-    local ok, v = pcall(function() return obj:GetPropertyValue(key) end)
-    if not ok or v == nil then return nil end
-    if type(v) == 'userdata' and tostring(v):find('TrivialObject', 1, true) then return nil end
-    return v
-end
+local ksl_cdo = nil
 
 local function is_obj(x)
     if type(x) ~= 'userdata' then return false end
@@ -157,8 +166,26 @@ local function is_obj(x)
     return ok and v == true
 end
 
+local function is_live_obj(x)
+    if not is_obj(x) then return false end
+    local p = U.safe(function() return U.path_of(x) end, '')
+    return p ~= '' and not p:find('Default__', 1, true)
+end
+
+local function prop(obj, key)
+    if not is_obj(obj) then return nil end
+    local ok, v = pcall(function() return obj:GetPropertyValue(key) end)
+    if not ok or v == nil then
+        ok, v = pcall(function() return obj[key] end)
+    end
+    if not ok or v == nil then return nil end
+    if type(v) == 'userdata' and tostring(v):find('TrivialObject', 1, true) then return nil end
+    return v
+end
+
 local function ftext(v)
     if v == nil then return '' end
+    if type(v) == 'string' then return v end
     local ok, s = pcall(function() return v:ToString() end)
     if ok and type(s) == 'string' then return s end
     return ''
@@ -174,19 +201,60 @@ end
 local function pawn()
     for _, cls in ipairs({ 'BP_Player_Search_C', 'BP_DrinkPlayer_C', 'BP_Player_C' }) do
         local arr = U.safe(function() return FindAllOf(cls) end, nil)
-        if arr ~= nil and #arr > 0 and is_obj(arr[1]) then return arr[1] end
+        if arr ~= nil then
+            for i = 1, #arr do
+                if is_live_obj(arr[i]) then return arr[i] end
+            end
+        end
+    end
+    return nil
+end
+
+local function search_pawn()
+    local arr = U.safe(function() return FindAllOf('BP_Player_Search_C') end, nil)
+    if arr == nil then return nil end
+    for i = 1, #arr do
+        if is_live_obj(arr[i]) then return arr[i] end
     end
     return nil
 end
 
 local function world_loc(obj)
+    if not is_obj(obj) then return nil end
     local ok, l = pcall(function() return obj:K2_GetActorLocation() end)
-    if ok and l ~= nil then return l end
+    if ok and l ~= nil then
+        local x = U.safe(function() return l.X end, nil)
+        local y = U.safe(function() return l.Y end, nil)
+        local z = U.safe(function() return l.Z end, nil)
+        if type(x) == 'number' and type(y) == 'number' and type(z) == 'number' then
+            return { X = x, Y = y, Z = z }
+        end
+    end
     return nil
 end
 
-local function spot_name(actor)
-    if actor == nil then return '' end
+local function control_yaw(p)
+    local pc = U.safe(function() return FindFirstOf('BP_PlayerController_MainGame_C') end, nil)
+    if is_obj(pc) then
+        local r = U.safe(function() return pc:GetControlRotation() end, nil)
+        local y = r ~= nil and U.safe(function() return r.Yaw end, nil) or nil
+        if type(y) == 'number' then return y end
+    end
+    if is_obj(p) then
+        local f = U.safe(function() return p:GetActorForwardVector() end, nil)
+        if f ~= nil then
+            local fx = U.safe(function() return f.X end, nil)
+            local fy = U.safe(function() return f.Y end, nil)
+            if type(fx) == 'number' and type(fy) == 'number' and (fx * fx + fy * fy) > 0.0001 then
+                return math.deg(math.atan(fy, fx))
+            end
+        end
+    end
+    return 0
+end
+
+local function spot_id_raw(actor)
+    if not is_obj(actor) then return '' end
     if spot_enum == nil then
         spot_enum = U.safe(function() return StaticFindObject('/Script/Bacchus.EBCS_SearchModeInteractPointID') end, nil)
     end
@@ -201,11 +269,18 @@ local function spot_name(actor)
         end
     end
     if raw == '' then return '' end
-    local short = raw:match('::(.+)$') or raw
+    return raw:match('::(.+)$') or raw
+end
+
+local function spot_name(actor)
+    local short = spot_id_raw(actor)
+    if short == '' then return '' end
     return spot_table()[short] or short
 end
 
 local function action_text(actor)
+    local t = clean(ftext(U.safe(function() return actor:GetInteractActionText() end, nil)))
+    if t ~= '' then return t end
     return clean(ftext(prop(actor, 'InteractActionText')))
 end
 
@@ -213,91 +288,69 @@ local function focus_text(actor)
     return clean(ftext(prop(actor, 'FocusingText')))
 end
 
--- 视觉锥形范围：bIsFocused 在本作里会“粘住”（转身、走远都不自动清除），
--- 所以再要求目标在身前 55°、6 米内，避免把背后的旧目标当成当前注视。
-local STALE_MAX_DEG = 55
-local STALE_MAX_CM = 600
-local stale_logged = {}
-
-local function view_metrics(o)
-    local p = pawn()
-    if p == nil then return nil end
-    local pl, tl = world_loc(p), world_loc(o)
-    if pl == nil or tl == nil then return nil end
-    local pc = U.safe(function() return FindFirstOf('BP_PlayerController_MainGame_C') end, nil)
-    local yaw = 0
-    if pc ~= nil then
-        local r = U.safe(function() return pc:GetControlRotation() end, nil)
-        if type(r) == 'table' and r.Yaw ~= nil then yaw = r.Yaw end
-    end
-    local dx, dy = tl.X - pl.X, tl.Y - pl.Y
-    local dist = math.sqrt(dx * dx + dy * dy)
-    local ang = math.deg(math.atan(dy, dx))
-    local diff = math.abs(((ang - yaw + 540) % 360) - 180)
-    return diff, dist
+local function dist_text(d)
+    if d < 90 then return L.t('at_feet') end
+    return L.t('meters_1', d / 100)
 end
 
-local function still_focused(o)
-    if prop(o, 'bIsFocused') ~= true then return false end
-    local diff, dist = view_metrics(o)
-    if diff == nil then return true end
-    if diff <= STALE_MAX_DEG and dist <= STALE_MAX_CM then return true end
-    local key = U.safe(function() return U.path_of(o) end, '?')
-    if not stale_logged[key] then
-        stale_logged[key] = true
-        U.log('focus: drop stale %s (dist=%.0f deg=%.0f)', key, dist, diff)
-    end
-    return false
+local function dist_short(d)
+    return L.t('meters_1', math.max(0.1, d / 100))
 end
 
--- 当前注视的可交互物。
--- 探索小游戏是否已通关（通关后游戏关闭所有可交互点，需要回桌前继续剧情）。
+-- ============================================================================
+-- 一、探索子系统与游戏准星真源
+-- ============================================================================
+
+local function search_subsystem()
+    for _, x in ipairs(U.safe(function() return FindAllOf('BCS_SearchModeSubsystem') end, {}) or {}) do
+        if is_live_obj(x) then return x end
+    end
+    return nil
+end
+
+local function search_counts(sms)
+    sms = sms or search_subsystem()
+    if sms == nil then return nil, nil, true, false, false end
+    local cur = U.safe(function() return prop(sms, 'CurrentCanSearchCount') end, nil)
+    local maxc = U.safe(function() return prop(sms, 'MaxSearchCount') end, nil)
+    local can = U.safe(function() return sms:IsCanSearch() end, nil)
+    if can == nil then
+        can = (type(cur) == 'number' and cur > 0) or (cur == nil)
+    end
+    local won = prop(sms, 'bIsWon') == true
+    local ev = prop(sms, 'bIsEventScene') == true
+    return cur, maxc, can == true, won, ev
+end
+
 local function search_done()
-    for _, x in ipairs(FindAllOf('BCS_SearchModeSubsystem') or {}) do
-        local p = U.safe(function() return U.path_of(x) end, '')
-        if not p:find('Default__', 1, true) and U.safe(function() return x.bIsWon end, false) == true then
-            return true
-        end
-    end
-    return false
+    local cur, _, can, won = search_counts()
+    if can == false then return true end
+    if type(cur) == 'number' and cur <= 0 then return true end
+    return won == true and can == false
 end
 
 function M.search_done() return search_done() end
 
--- 探索结束后，引导玩家走回酒桌（酒桌 = BP_DrinkBoard_C）。
-local function table_actor()
-    local a = U.safe(function() return FindFirstOf('BP_DrinkBoard_C') end, nil)
-    if is_obj(a) then return a end
+-- 游戏自己正在锁定的唯一可交互对象（GA_SearchMode_Player_SearchInteractObject_C.Current Intractable Object）。
+-- 与玩家按 E 触发的是同一个对象，绝不靠距离猜。
+function M.game_target()
+    for _, g in ipairs(U.safe(function() return FindAllOf('GA_SearchMode_Player_SearchInteractObject_C') end, {}) or {}) do
+        if is_live_obj(g) then
+            local cur = prop(g, 'Current Intractable Object')
+            if is_live_obj(cur) then return cur end
+        end
+    end
     return nil
 end
 
--- Some interact points are placeholders that stay in the level but are hidden
--- (rabbits that were not spawned). Never report those.
-local function hidden_actor(o)
-    if prop(o, 'bHidden') == true then return true end
-    local ok, h = pcall(function() return o:GetActorHiddenInGame() end)
-    if ok and h == true then return true end
-    ok, h = pcall(function() return o:IsHidden() end)
-    if ok and h == true then return true end
-    return false
-end
-
--- 已经交互过的东西不再算“可以交互”（BCS_InteractObject.bIsInteracted）。
-local used_up = function(o)
-    return prop(o, 'bIsInteracted') == true
-end
-
--- 屏幕上的交互提示（「Ｅ 交谈」）。有它 = 画面上真的有能交互的东西，
--- 这时不能说“没有可以交互的东西了”（探索次数用完以后照样能跟魔女说话）。
--- 提示控件的文字在它自己的 TextBlock 里，实例每次出现都会换路径，所以按实例缓存。
+-- 屏幕上的交互提示控件文案（「交谈」「查看」等）。
 local prompt_cache = { key = '', text = '', t = 0 }
 
 local function prompt_text()
     local root, rp = nil, ''
-    for _, w in ipairs(FindAllOf('WB_InteractInputButton_C') or {}) do
-        local p = U.safe(function() return U.path_of(w) end, '')
-        if p ~= '' and not p:find('Default__', 1, true) then
-            root, rp = w, p
+    for _, w in ipairs(U.safe(function() return FindAllOf('WB_InteractInputButton_C') end, {}) or {}) do
+        if is_live_obj(w) and U.safe(function() return w:IsVisible() end, false) == true then
+            root, rp = w, U.path_of(w)
             break
         end
     end
@@ -305,19 +358,17 @@ local function prompt_text()
         prompt_cache.key, prompt_cache.text = '', ''
         return ''
     end
-    -- 同一个控件可能先后显示不同动作（交谈 → 搜查），所以缓存要短命。
     if prompt_cache.key == rp and prompt_cache.text ~= ''
-        and U.clock_ms() - (prompt_cache.t or 0) < 6000 then
+        and U.clock_ms() - (prompt_cache.t or 0) < 3000 then
         return prompt_cache.text
     end
     local parts = {}
-    for _, t in ipairs(FindAllOf('TextBlock') or {}) do
+    for _, t in ipairs(U.safe(function() return FindAllOf('TextBlock') end, {}) or {}) do
         local tp = U.safe(function() return U.path_of(t) end, '')
         if tp ~= '' and #tp > #rp and tp:sub(1, #rp) == rp then
             local tail = tp:sub(#rp + 1)
-            -- KeyGlyph 是按键字形（Ｅ），不是动作名。
             if not tail:find('KeyGlyph', 1, true) then
-                local s = U.trim(U.safe(function() return U.text_of(t) end, ''))
+                local s = clean(U.safe(function() return U.text_of(t) end, ''))
                 if s ~= '' and not U.is_placeholder(s) then parts[#parts + 1] = s end
             end
         end
@@ -328,171 +379,397 @@ local function prompt_text()
     return prompt_cache.text
 end
 
--- 探索结束后只报剩余数量（用户要求：不废话）；真的一个不剩时才给酒桌方向。
--- 但画面上还有「Ｅ 交谈」这类提示时不算“没有”，先说这个。
-function M.table_hint()
-    local pt = prompt_text()
-    -- 后半句（还剩几个 / 酒桌方向）先算出来，再和提示拼在一起：
-    -- 旧版一见到「Ｅ 交谈」就把酒桌方向吞掉，盲人站在魔女面前永远听不到该往哪走
-    -- （实测 drive_to_duel 卡在这一句上 30 步）。
-    local tail = nil
-    local n = M.remaining()
-    if n > 0 then
-        tail = L.t('explore_end_left', n)
-    else
-        local p = pawn()
-        local b = table_actor()
-        if p ~= nil and b ~= nil then
-            local pl, bl = world_loc(p), world_loc(b)
-            if pl ~= nil and bl ~= nil then
-                local dx, dy = bl.X - pl.X, bl.Y - pl.Y
-                local d = math.sqrt(dx * dx + dy * dy)
-                local dir, dir_key = describe_dir(p, b)
-                if dir_key == 'under' or d < 100 then
-                    tail = L.t('explore_end_none_here')
-                else
-                    tail = L.t('explore_end_none', dir, dist_text(d))
-                end
+-- 判定玩家当前是否在魔女房间内（与酒吧主厅/厕所严格分区，避免隔墙误报）。
+-- 实机坐标：酒吧主厅 Z≈96、X>-265；魔女房间入口内侧 (-279,-332) / 室内 (-320..-763,-355..-446)；厕所 Z≈-435..-535。
+local function player_in_fam_room(ploc)
+    if ploc == nil then return false end
+    return ploc.Z >= -200 and ploc.X < -265 and ploc.Y < -310
+end
+
+local function table_actor()
+    local a = U.safe(function() return FindFirstOf('BP_DrinkBoard_C') end, nil)
+    if is_live_obj(a) then return a end
+    return nil
+end
+
+-- ============================================================================
+-- 二、交互物三态真源分级（彻底替代 dull 试错黑名单）
+-- ============================================================================
+
+local function actor_semantic_tag(o, raw_id)
+    local cls = U.class_name(o) or ''
+    if cls:find('Rabbit', 1, true) then
+        return 'rabbit', L.t('kind_rabbit')
+    end
+    if raw_id == 'Stool' then
+        return 'seat', L.t('kind_seat')
+    end
+    if DOOR_IDS[raw_id] then
+        return 'door', L.t('kind_door')
+    end
+    local hint = prop(o, 'bHintOutlineActive') == true
+    local data = prop(o, 'InteractPointData')
+    local spend = data ~= nil and U.safe(function() return data.bIsSpendSearchCost end, false) == true
+    local coin = data ~= nil and U.safe(function() return data.RequiredCoin end, 0) or 0
+    if spend or coin > 0 then
+        if coin > 0 then
+            return 'soul', L.t('kind_reward_coin', coin)
+        end
+        return 'soul', L.t('kind_reward')
+    end
+    if hint then
+        return 'clue', L.t('kind_clue')
+    end
+    return 'other', ''
+end
+
+local function describe_actor_label(o, include_kind)
+    local raw_id = spot_id_raw(o)
+    local label = focus_text(o)
+    local name = spot_name(o)
+    local base = label ~= '' and label or (name ~= '' and name or (U.class_name(o) or L.t('unknown_object')))
+    local kind, tag = actor_semantic_tag(o, raw_id)
+    if include_kind and tag ~= '' then
+        return base .. '（' .. tag .. '）', kind, base
+    end
+    return base, kind, base
+end
+
+-- 严格三态分类：
+--   'none'        = 不可交互/隐藏/碰撞已关闭（SetCanInteract(false)）/已交互
+--   'other_floor' = 另一层空间（厕所 vs 酒吧）
+--   'fam_room'    = 在魔女房间内/外另一侧（需经门进入）
+--   'locked'      = 探索次数用完或剧情锁定，当前不允许交互
+--   'active'      = 当前房间内、此刻真正允许交互
+local function classify_object(o, ploc, sms, in_fam)
+    if not is_live_obj(o) then return 'none' end
+    if prop(o, 'bHidden') == true then return 'none' end
+    if U.safe(function() return o:IsHidden() end, false) == true then return 'none' end
+    if U.safe(function() return o:GetActorEnableCollision() end, false) ~= true then return 'none' end
+    if prop(o, 'bIsInteracted') == true then return 'none' end
+    local accept = U.safe(function() return o:CanAcceptInteractInput() end, true)
+    if accept == false then return 'none' end
+
+    local loc = world_loc(o)
+    if loc == nil then return 'none' end
+    if ploc ~= nil and math.abs(loc.Z - ploc.Z) > 250 then
+        return 'other_floor'
+    end
+
+    local inside_fam = prop(o, 'bInsideFamRoom') == true
+    if ploc ~= nil and inside_fam ~= in_fam then
+        return 'fam_room'
+    end
+
+    local _, _, can_search, _, is_event = search_counts(sms)
+    if is_event then return 'locked' end
+    if not can_search then
+        local data = prop(o, 'InteractPointData')
+        local spend = data ~= nil and U.safe(function() return data.bIsSpendSearchCost end, false) == true
+        if spend then return 'locked' end
+    end
+
+    return 'active', loc
+end
+
+-- 方向工具：返回 { 钟点方向文案, 方向键, 有符号偏角(-180..180) }
+local function describe_dir(p, obj_or_loc)
+    local pl = world_loc(p)
+    local tl = (type(obj_or_loc) == 'table' and obj_or_loc.X ~= nil) and obj_or_loc or world_loc(obj_or_loc)
+    if pl == nil or tl == nil then return '', nil, 0 end
+    local dx, dy = tl.X - pl.X, tl.Y - pl.Y
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len < 25 then return L.t('under'), 'under', 0 end
+    local yaw = control_yaw(p)
+    local target_ang = math.deg(math.atan(dy, dx))
+    -- rel > 0 表示目标在右侧（顺时针），rel < 0 表示在左侧（逆时针）
+    local rel = ((target_ang - yaw + 540) % 360) - 180
+    local hour = math.floor(rel / 30 + 0.5) % 12
+    if hour == 0 then hour = 12 end
+    local ang = math.abs(rel)
+    local right = rel > 0
+    local key = 'front'
+    if ang <= 22.5 then key = 'front'
+    elseif ang <= 67.5 then key = right and 'front_right' or 'front_left'
+    elseif ang <= 112.5 then key = right and 'right' or 'left'
+    elseif ang <= 157.5 then key = right and 'back_right' or 'back_left'
+    else key = 'back' end
+    return L.t('clock_dir', hour), key, rel
+end
+
+-- 收集当前房间内所有真正允许交互的对象（以及魔女房间内额外数量）。
+local function collect_targets(radius_cm)
+    local p = pawn()
+    if p == nil then return nil, nil, 0, 0 end
+    local pl = world_loc(p)
+    if pl == nil then return nil, nil, 0, 0 end
+    local sms = search_subsystem()
+    local in_fam = player_in_fam_room(pl)
+    local arr = U.safe(function() return FindAllOf('BCS_InteractObject') end, nil)
+    if arr == nil then return p, {}, 0, 0 end
+
+    local out = {}
+    local fam_extra = 0
+    local locked_count = 0
+    local max_cm = radius_cm or ((CFG.explore_radius_m or 14) * 100)
+
+    for i = 1, #arr do
+        local o = arr[i]
+        local state, loc = classify_object(o, pl, sms, in_fam)
+        if state == 'fam_room' and not in_fam then
+            fam_extra = fam_extra + 1
+        elseif state == 'locked' then
+            locked_count = locked_count + 1
+        elseif state == 'active' and loc ~= nil then
+            local dx, dy, dz = loc.X - pl.X, loc.Y - pl.Y, loc.Z - pl.Z
+            local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if d <= max_cm then
+                local text, kind, short_name = describe_actor_label(o, true)
+                local dir, dir_key, rel = describe_dir(p, loc)
+                out[#out + 1] = {
+                    obj = o,
+                    loc = loc,
+                    text = text,
+                    short_name = short_name,
+                    kind = kind,
+                    dist = d,
+                    dir = dir,
+                    dir_key = dir_key,
+                    rel = rel,
+                    action = action_text(o),
+                }
             end
         end
-        if tail == nil then tail = L.t('explore_end_none_hint') end
     end
+    table.sort(out, function(a, b) return a.dist < b.dist end)
+    return p, out, fam_extra, locked_count
+end
+
+-- ============================================================================
+-- 三、原生射线墙壁/障碍感知器（只读 LineTraceSingle，零模拟输入）
+-- ============================================================================
+
+local function get_ksl()
+    if is_obj(ksl_cdo) then return ksl_cdo end
+    ksl_cdo = U.safe(function() return StaticFindObject('/Script/Engine.Default__KismetSystemLibrary') end, nil)
+    return is_obj(ksl_cdo) and ksl_cdo or nil
+end
+
+-- 射线忽略列表：排除玩家自身以及可交互物的不可见交互触发盒（Box），
+-- 避免把交互物自身的触发盒误报成 0.1 米贴脸墙壁，只测真正挡路的实体墙/吧台/家具。
+local function ray_ignore_actors(p)
+    local ig = { p }
+    local arr = U.safe(function() return FindAllOf('BCS_InteractObject') end, nil)
+    if arr ~= nil then
+        for i = 1, #arr do
+            if is_live_obj(arr[i]) then ig[#ig + 1] = arr[i] end
+        end
+    end
+    return ig
+end
+
+-- 沿指定世界偏航角发射双高度射线（腰高 Z-15 测桌椅吧台，胸高 Z+45 测墙壁门框），返回最近障碍距离（cm）。
+-- 无碰撞返回 max_cm + 1（表示该方向畅通）。
+local function ray_clearance(p, pl, world_yaw_deg, max_cm, ignore_list)
+    local ksl = get_ksl()
+    if ksl == nil or p == nil or pl == nil then return nil end
+    local ig = ignore_list or ray_ignore_actors(p)
+    local rad = math.rad(world_yaw_deg)
+    local ux, uy = math.cos(rad), math.sin(rad)
+    local best = max_cm + 1
+    for _, dz in ipairs({ -15, 45 }) do
+        local sx, sy, sz = pl.X, pl.Y, pl.Z + dz
+        local ex, ey, ez = sx + ux * max_cm, sy + uy * max_cm, sz
+        local hit = {}
+        local ok, res = pcall(function()
+            return ksl:LineTraceSingle(
+                p,
+                { X = sx, Y = sy, Z = sz },
+                { X = ex, Y = ey, Z = ez },
+                0,     -- Visibility
+                false,
+                ig,
+                0,     -- EDrawDebugTrace::None
+                hit,
+                true,
+                { R = 1, G = 0, B = 0, A = 1 },
+                { R = 0, G = 1, B = 0, A = 1 },
+                0.0
+            )
+        end)
+        if ok and res == true then
+            local hd = U.safe(function() return hit.Distance end, nil)
+            if type(hd) == 'number' and hd >= 25 and hd < best then
+                best = hd
+            end
+        end
+    end
+    return best
+end
+
+-- 5 方向障碍扫描：正前、左前(-35°)、右前(+35°)、正左(-85°)、正右(+85°)。
+function M.sense_obstacles(max_cm)
+    local p = pawn()
+    if p == nil then return nil end
+    local pl = world_loc(p)
+    if pl == nil then return nil end
+    local yaw = control_yaw(p)
+    local range = max_cm or 360
+    local ig = ray_ignore_actors(p)
+    local front = ray_clearance(p, pl, yaw, range, ig)
+    if front == nil then return nil end
+    local fl = ray_clearance(p, pl, yaw - 35, range, ig) or (range + 1)
+    local fr = ray_clearance(p, pl, yaw + 35, range, ig) or (range + 1)
+    local left = ray_clearance(p, pl, yaw - 85, range, ig) or (range + 1)
+    local right = ray_clearance(p, pl, yaw + 85, range, ig) or (range + 1)
+    return {
+        range = range,
+        front = front,
+        fl = fl,
+        fr = fr,
+        left = left,
+        right = right,
+        left_best = math.max(fl, left),
+        right_best = math.max(fr, right),
+    }
+end
+
+function M.escape_hint(obs)
+    if obs == nil then return L.t('explore_escape_both') end
+    local lb = obs.left_best or 0
+    local rb = obs.right_best or 0
+    local ok_l = lb >= 120
+    local ok_r = rb >= 120
+    if ok_r and (not ok_l or rb > lb + 35) then
+        return L.t('explore_escape_right')
+    elseif ok_l and (not ok_r or lb > rb + 35) then
+        return L.t('explore_escape_left')
+    elseif ok_l and ok_r then
+        return L.t('explore_escape_both')
+    end
+    return L.t('explore_escape_back')
+end
+
+-- ============================================================================
+-- 四、锁定导航目标（nav_target）与按键操作（F / T / K / P / U / J-L 联动）
+-- ============================================================================
+
+local nav_target = nil
+local cycle_index = 0
+local last_game_target_path = ''
+local last_lock_ready_ms = 0
+local last_guide_ms = 0
+local last_guide_dist = nil
+local last_guide_hour = nil
+local last_wall_warn_ms = 0
+local wall_warn_armed = true
+
+local function nav_target_alive()
+    if nav_target == nil then return nil end
+    local p = pawn()
+    if p == nil then return nil end
+    local pl = world_loc(p)
+    if pl == nil then return nil end
+    local state, loc = classify_object(nav_target, pl, search_subsystem(), player_in_fam_room(pl))
+    if state ~= 'active' or loc == nil then
+        nav_target = nil
+        return nil
+    end
+    local dx, dy, dz = loc.X - pl.X, loc.Y - pl.Y, loc.Z - pl.Z
+    local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+    local dir, dir_key, rel = describe_dir(p, loc)
+    local text, kind, short_name = describe_actor_label(nav_target, false)
+    return {
+        obj = nav_target,
+        loc = loc,
+        dist = d,
+        dir = dir,
+        dir_key = dir_key,
+        rel = rel,
+        text = text,
+        short_name = short_name,
+        kind = kind,
+    }
+end
+
+function M.nav_target_info()
+    return nav_target_alive()
+end
+
+-- 兼容接口：保留但不再用 StartFocus 跟游戏射线打架。
+function M.focus_object(obj)
+    if not is_live_obj(obj) then return false end
+    nav_target = obj
+    Turn().face_actor(obj)
+    return true
+end
+
+function M.focused()
+    local cur = M.game_target()
+    if cur ~= nil then
+        local text, _, name = describe_actor_label(cur, false)
+        return { obj = cur, text = text, name = name, action = action_text(cur) }
+    end
+    return nil
+end
+
+function M.remaining()
+    local _, list = collect_targets()
+    if list ~= nil then return #list end
+    return 0
+end
+
+local function search_count_phrase(sms)
+    local cur, maxc, can = search_counts(sms)
+    if not can or (type(cur) == 'number' and cur <= 0) then
+        return L.t('explore_search_zero')
+    end
+    if type(cur) == 'number' and type(maxc) == 'number' and maxc > 0 then
+        return L.t('explore_search_left', cur, maxc)
+    end
+    return ''
+end
+
+function M.table_hint()
+    local pt = prompt_text()
+    local tail = nil
+    local p = pawn()
+    local b = table_actor()
+    if p ~= nil and b ~= nil then
+        local pl, bl = world_loc(p), world_loc(b)
+        if pl ~= nil and bl ~= nil then
+            local dx, dy = bl.X - pl.X, bl.Y - pl.Y
+            local d = math.sqrt(dx * dx + dy * dy)
+            local dir, dir_key = describe_dir(p, bl)
+            if dir_key == 'under' or d < 120 then
+                tail = L.t('explore_end_none_here')
+            else
+                tail = L.t('explore_end_none', dir, dist_text(d))
+            end
+        end
+    end
+    if tail == nil then tail = L.t('explore_end_none_hint') end
     if pt ~= '' then
-        local head = L.t('explore_end_prompt', pt)
-        if tail ~= nil and tail ~= '' then return head .. '；' .. tail end
-        return head
+        return L.t('explore_end_prompt', pt) .. '；' .. tail
     end
     return tail
 end
 
-local my_focus = nil
-
--- 学出来的“没有反应”的交互物：T 交互一次没有任何反馈（没台词、没弹窗、没换阶段）
--- 就记住它，之后扫描/前方/注视循环都不再念，免得盲人一直去试凳子这类摆设。
--- 带过期时间：万一它后来变可用了，过一会儿还会回来。
-local dull = {}
-
-local function dull_ttl_ms()
-    return (CFG.explore_dull_ttl_s or 600) * 1000
-end
-
-local function obj_key(o)
-    if not is_obj(o) then return '' end
-    return U.safe(function() return U.path_of(o) end, '')
-end
-
-local function is_dull(o)
-    local k = obj_key(o)
-    if k == '' then return false end
-    local t = dull[k]
-    if t == nil then return false end
-    if U.clock_ms() - t > dull_ttl_ms() then
-        dull[k] = nil
-        return false
-    end
-    return true
-end
-
-local function mark_dull(o, text)
-    local k = obj_key(o)
-    if k == '' then return end
-    dull[k] = U.clock_ms()
-    U.log('explore: dull %s (%s)', k, tostring(text))
-end
-
--- 还剩几个可以交互的东西：探索小游戏自己记着「还能搜几次」——
--- BCS_SearchModeSubsystem.MaxSearchCount - CurrentCanSearchCount。这个数字比
--- 场景里的 Actor 数量准：通关后 bIsWon 为真，游戏已经把交互全关掉了，此时是 0。
-function M.remaining()
-    -- Count what the player can actually reach right now. The old version trusted
-    -- bIsWon and therefore reported 0 as soon as the search mini-game ended,
-    -- while 20+ real interactables were still standing in the room.
-    local _, list = nearby((CFG.explore_radius_m or 12) * 100)
-    if list ~= nil then return #list end
-    local n = 0
-    for _, o in ipairs(FindAllOf('BCS_InteractObject') or {}) do
-        if is_obj(o) and not is_dull(o) and not used_up(o) and not hidden_actor(o) then
-            n = n + 1
-        end
-    end
-    return n
-end
-
--- 自己设置的注视对象是否还有效（不要求它在视觉锥形内）。
-local function self_focus()
-    local o = my_focus
-    if o == nil then return nil end
-    if is_obj(o) and not is_dull(o) and prop(o, 'bIsFocused') == true then
-        local name = spot_name(o)
-        local action = action_text(o)
-        local label = focus_text(o)
-        local text = label
-        if text == '' then text = name end
-        if text == '' then return nil end
-        return { obj = o, text = text, action = action }
-    end
-    my_focus = nil
-    return nil
-end
-
-function M.focused()
-    local mine = self_focus()
-    if mine ~= nil then return mine end
-    local arr = U.safe(function() return FindAllOf('BCS_InteractObject') end, nil)
-    if arr == nil then return nil end
-    for i = 1, #arr do
-        local o = arr[i]
-        if is_obj(o) and not is_dull(o) and still_focused(o) then
-            local label = focus_text(o)
-            local name = spot_name(o)
-            local action = action_text(o)
-            local text = label
-            if text == '' then
-                if name ~= '' then
-                    text = name
-                    if action ~= '' then text = text .. '，' .. action end
-                elseif action ~= '' then
-                    text = L.t('can_do', action)
-                else
-                    text = L.t('nothing_near')
-                end
-            end
-            return { obj = o, text = text, label = label, name = name, action = action }
-        end
-    end
-    return nil
-end
-
--- 主动设置注视：本作用 bIsFocused 表示“当前可交互物”，
--- StartFocus / EndFocus 是它自己的蓝图事件（不是模拟输入）。
-function M.focus_object(obj)
-    if obj == nil then return false end
-    local arr = U.safe(function() return FindAllOf('BCS_InteractObject') end, nil) or {}
-    for i = 1, #arr do
-        local o = arr[i]
-        if is_obj(o) and o ~= obj and prop(o, 'bIsFocused') == true then
-            pcall(function() o:EndFocus() end)
-        end
-    end
-    local ok = pcall(function() obj:StartFocus() end)
-    if ok then my_focus = obj end
-    U.log('focus: set %s ok=%s', U.safe(function() return U.path_of(obj) end, '?'), tostring(ok))
-    return ok
-end
-
--- F 键：把正前方（没有就取最近）的可交互物设为注视对象。
-local cycle_index = 0
-
+-- F 键：在当前房间真正允许交互的目标间循环锁定，并自动转向面对它 + 报告前方障碍与绕行建议。
 function M.focus_nearest(max_deg, max_m)
-    local radius_m = max_m or CFG.focus_radius_m or 5
-    local cap = CFG.focus_max_items or 8
-    local p, list = nearby(radius_m * 100)
+    local radius_cm = (max_m or CFG.explore_radius_m or 14) * 100
+    local cap = CFG.focus_max_items or 10
+    local p, list, fam_extra = collect_targets(radius_cm)
     if p == nil then
         S.speak(L.t('not_walkable'))
         return nil
     end
     if list == nil or #list == 0 then
-        S.speak(L.t('focus_none'))
+        local msg = L.t('focus_none')
+        if fam_extra > 0 then
+            msg = msg .. '；' .. L.t('explore_fam_extra', fam_extra)
+        end
+        S.speak(msg)
         return nil
     end
     if #list > cap then
@@ -502,255 +779,226 @@ function M.focus_nearest(max_deg, max_m)
     end
     cycle_index = cycle_index % #list + 1
     local it = list[cycle_index]
-    local focused_ok = M.focus_object(it.obj)
-    -- 方向与距离合成一句话，别拼出「正前 就在脚下」这种重复词。
-    local where
-    if it.dir_key == 'under' then
-        where = L.t('at_feet')
-    else
-        where = (it.dir ~= '' and (it.dir .. ' ') or '') .. dist_text(it.dist)
+    nav_target = it.obj
+    last_guide_ms = U.clock_ms()
+    last_guide_dist = it.dist
+    last_guide_hour = it.dir
+
+    -- 用引擎 ControlRotation 面向目标（不是模拟鼠标）
+    Turn().face_actor(it.obj)
+
+    local where = it.dir_key == 'under' and L.t('at_feet') or dist_text(it.dist)
+    local head = L.t('explore_lock_cycle', cycle_index, #list, it.text, where)
+
+    -- 立刻用射线检测面向目标后的路径是否畅通
+    local obs = M.sense_obstacles(350)
+    local nav_note = ''
+    if obs ~= nil then
+        local need_clear = math.min(math.max(it.dist - 55, 70), 180)
+        if obs.front < need_clear then
+            nav_note = '；' .. L.t('explore_faced_obs', dist_short(obs.front), M.escape_hint(obs))
+        else
+            nav_note = '；' .. L.t('explore_faced_clear')
+        end
     end
-    local msg = L.t('focus_cycle', cycle_index, #list, it.text, where)
-    if not focused_ok or prop(it.obj, 'bIsFocused') ~= true then
-        msg = msg .. L.t('focus_rejected')
-    end
-    S.speak(msg)
-    U.log('focus: %s', msg)
+
+    local msg = head .. nav_note
+    S.speak(msg, 'ui')
+    U.log('focus: lock %s', msg)
     return it
 end
 
--- T 键：与当前注视对象交互（调用它自己的 Interacted 事件，等价于按 E）。
+-- T 键：与游戏准星此刻锁定的对象交互（与 E 同源调用 Interacted()）；未对准时不瞎点，直接播报锁定目标方向。
 function M.interact()
+    local cur = M.game_target()
+    if cur ~= nil then
+        local text = describe_actor_label(cur, false)
+        local ok = pcall(function() cur:Interacted() end)
+        U.log('interact: game_target %s ok=%s', text, tostring(ok))
+        if not ok then
+            S.speak(L.t('interact_fail', text), 'ui')
+            return false
+        end
+        S.speak(L.t('interact_ok', text), 'ui')
+        return true
+    end
     local pt = prompt_text()
-    -- 画面上有交互提示时不能因为“探索次数用完”就拦下来：
-    -- 探索结束后跟魔女说话这类交互仍然存在。
-    local _, near_list = nearby(200)
-    if search_done() and pt == '' and (near_list == nil or #near_list == 0) then
-        S.speak(M.table_hint())
-        return nil
-    end
-    -- 屏幕已经显示「Ｅ 交谈」这类提示时，不要用 T 去猜对象：游戏自己认的那个
-    -- 交互物和 BCS_InteractObject 列表里的“最近物”经常不是同一个，
-    -- 猜错就会对着凳子说“没有反应”。这种时候直接让玩家按游戏自己的 E。
     if pt ~= '' then
-        S.speak(L.t('prompt_use_e', pt))
+        S.speak(L.t('prompt_use_e', pt), 'ui')
         return nil
     end
-    local f = nil
-    if f == nil then f = M.focused() end
-    if f == nil and my_focus ~= nil and is_obj(my_focus) and not is_dull(my_focus) then
-        local name = spot_name(my_focus)
-        f = { obj = my_focus, text = name ~= '' and name or L.t('unknown_object') }
-    end
-    if f == nil then
-        local a = M.ahead(60, 8)
-        if a ~= nil then
-            local t = a.label
-            if t == '' then t = a.name end
-            if t == '' then t = L.t('unknown_object') end
-            f = { obj = a.obj, text = t }
-        end
-    end
-    if f == nil then
-        S.speak(L.t('interact_none'))
+    local nt = nav_target_alive()
+    if nt ~= nil then
+        local where_dir = nt.dir_key == 'under' and L.t('at_feet') or nt.dir
+        S.speak(L.t('explore_interact_far', nt.short_name, where_dir, dist_text(nt.dist)), 'ui')
         return nil
     end
-    local obj = f.obj
-    local ok = pcall(function() obj:Interacted() end)
-    U.log('interact: %s ok=%s', f.text, tostring(ok))
-    if not ok then
-        S.speak(L.t('interact_fail', f.text))
-        return false
+    if search_done() then
+        S.speak(M.table_hint(), 'ui')
+        return nil
     end
-    S.speak(L.t('interact_ok', f.text))
-    -- 0.7 秒后如果既没有新台词、也没有弹窗，就提示“没反应”。
-    local stamp = U.clock_ms()
-    ExecuteWithDelay(1200, function()
-        if U.clock_ms() - stamp < 300 then return end
-        local d = require('dialogue').read()
-        local m = require('modal').current()
-        if (d ~= nil and type(d.text) == 'string' and d.text ~= '') or m ~= nil then return end
-        mark_dull(f.obj, f.text)
-        S.speak(L.t('interact_no_effect', f.text))
-    end)
-    return true
+    S.speak(L.t('explore_interact_no_target'), 'ui')
+    return nil
 end
 
--- 返回 { 方向文本, 方向键 }，方向键用于内部判断（语言无关）。
-describe_dir = function(p, obj)
-    local pl, tl = world_loc(p), world_loc(obj)
-    if pl == nil or tl == nil then return '', nil end
-    local dx, dy = tl.X - pl.X, tl.Y - pl.Y
-    local len = math.sqrt(dx * dx + dy * dy)
-    if len < 20 then return L.t('under'), 'under' end
-    local ok, f = pcall(function() return p:GetActorForwardVector() end)
-    if not ok or f == nil then return '', nil end
-    local flen = math.sqrt(f.X * f.X + f.Y * f.Y)
-    if flen < 0.01 then return '', nil end
-    local ux, uy = dx / len, dy / len
-    local fx, fy = f.X / flen, f.Y / flen
-    local dot = ux * fx + uy * fy
-    if dot > 1 then dot = 1 elseif dot < -1 then dot = -1 end
-    local ang = math.deg(math.acos(dot))
-    local cross = fx * uy - fy * ux
-    local right = cross > 0
-    -- Clock directions are easier to follow than front-left/back-right.
-    local rel = right and ang or -ang
-    local hour = math.floor(rel / 30 + 0.5) % 12
-    if hour == 0 then hour = 12 end
-    local key = 'front'
-    if ang <= 22.5 then key = 'front'
-    elseif ang <= 67.5 then key = right and 'front_right' or 'front_left'
-    elseif ang <= 112.5 then key = right and 'right' or 'left'
-    elseif ang <= 157.5 then key = right and 'back_right' or 'back_left'
-    else key = 'back' end
-    return L.t('clock_dir', hour), key
-end
-
-nearby = function(radius_cm)
-    local p = pawn()
-    if p == nil then return nil, nil end
-    local pl = world_loc(p)
-    if pl == nil then return nil, nil end
-    local arr = U.safe(function() return FindAllOf('BCS_InteractObject') end, nil)
-    if arr == nil then return p, {} end
-    local out = {}
-    for i = 1, #arr do
-        local o = arr[i]
-        if is_obj(o) and not is_dull(o) and not used_up(o) and not hidden_actor(o) then
-            local l = world_loc(o)
-            if l ~= nil then
-                local dx, dy, dz = l.X - pl.X, l.Y - pl.Y, l.Z - pl.Z
-                local d = math.sqrt(dx * dx + dy * dy + dz * dz)
-                if d <= radius_cm then
-                    local name = spot_name(o)
-                    local action = action_text(o)
-                    local label = focus_text(o)
-                    local text = ''
-                    if label ~= '' then
-                        text = label
-                    elseif name ~= '' then
-                        text = name
-                        if action ~= '' then text = text .. '，' .. action end
-                    elseif action ~= '' then
-                        text = L.t('can_do', action)
-                    else
-                        text = U.class_name(o)
-                    end
-                    local dir, dir_key = describe_dir(p, o)
-                    out[#out + 1] = { obj = o, text = text, dist = d, dir = dir, dir_key = dir_key }
-                end
-            end
-        end
-    end
-    table.sort(out, function(a, b) return a.dist < b.dist end)
-    return p, out
-end
-
-dist_text = function(d)
-    if d < 100 then return L.t('at_feet') end
-    return L.t('meters', d / 100)
-end
-
--- 周围扫描：按距离排序朗读，最多 6 个。
+-- P 键：扫描当前房间所有真正允许交互的目标（含剩余探索次数 + 类型标签 + 魔女房间外置说明）。
 function M.scan()
-    -- Trust the real nearby list; only when it is empty fall back to the table hint.
-    local radius = (CFG.explore_radius_m or 12) * 100
-    local p, list = nearby(radius)
+    local radius = (CFG.explore_radius_m or 14) * 100
+    local p, list, fam_extra = collect_targets(radius)
     if p == nil then
         S.speak(L.t('not_walkable'))
         return nil
     end
+    local parts = {}
+    local cnt_str = search_count_phrase()
+    if cnt_str ~= '' then parts[#parts + 1] = cnt_str end
+
     if list == nil or #list == 0 then
-        local hint = M.table_hint()
-        S.speak(hint)
+        parts[#parts + 1] = M.table_hint()
+        if fam_extra > 0 then parts[#parts + 1] = L.t('explore_fam_extra', fam_extra) end
+        local hint = table.concat(parts, '；')
+        S.speak(hint, 'ui')
         U.log('explore: scan (empty) %s', hint)
         return hint
     end
-    local parts = {}
-    for i = 1, math.min(#list, 6) do
+
+    local items_s = {}
+    for i = 1, math.min(#list, 8) do
         local it = list[i]
         if it.dir_key == 'under' then
-            parts[#parts + 1] = L.t('at_feet') .. '，' .. it.text
+            items_s[#items_s + 1] = L.t('at_feet') .. '，' .. it.text
         else
             local dir = it.dir ~= '' and (it.dir .. ' ') or ''
-            parts[#parts + 1] = dir .. dist_text(it.dist) .. '，' .. it.text
+            items_s[#items_s + 1] = dir .. dist_text(it.dist) .. '，' .. it.text
         end
     end
-    local text = L.t('scan_head', #list) .. table.concat(parts, '；')
-    S.speak(text)
-    U.log('explore: scan %s', text:sub(1, 200))
+    parts[#parts + 1] = L.t('scan_head', #list) .. table.concat(items_s, '；')
+    if fam_extra > 0 then
+        parts[#parts + 1] = L.t('explore_fam_extra', fam_extra)
+    end
+    local text = table.concat(parts, '；')
+    S.speak(text, 'ui')
+    U.log('explore: scan %s', text:sub(1, 240))
     return text
 end
 
--- 正前方锥形范围内最近的可交互物：转身之后用它确认“前面是什么”。
+-- 正前方锥形范围内最近的真正可交互物。
 function M.ahead(max_deg, max_m)
+    local p, list = collect_targets((max_m or 10) * 100)
+    if p == nil or list == nil then return nil end
+    local deg = max_deg or 35
+    for i = 1, #list do
+        local it = list[i]
+        if math.abs(it.rel) <= deg then
+            return it
+        end
+    end
+    return nil
+end
+
+-- K 键：盲人探路（前/左/右射线测障 + 锁定目标指引 + 正前最近可交互物）。
+function M.ahead_text(max_deg, max_m)
     local p = pawn()
     if p == nil then return nil end
+    local parts = {}
+
+    local obs = M.sense_obstacles(400)
+    if obs ~= nil then
+        local function fmt_clear(d)
+            if d > obs.range then return L.t('explore_open') end
+            return dist_short(d)
+        end
+        parts[#parts + 1] = L.t('explore_k_clearance', fmt_clear(obs.front), fmt_clear(obs.left_best), fmt_clear(obs.right_best))
+        if obs.front < 100 then
+            parts[#parts + 1] = M.escape_hint(obs)
+        end
+    end
+
+    local cur = M.game_target()
+    if cur ~= nil then
+        local name = describe_actor_label(cur, false)
+        parts[#parts + 1] = L.t('explore_locked_ready', name)
+    else
+        local nt = nav_target_alive()
+        if nt ~= nil then
+            if math.abs(nt.rel) <= 20 then
+                parts[#parts + 1] = L.t('explore_guide_aligned', nt.short_name, dist_text(nt.dist))
+            else
+                parts[#parts + 1] = L.t('explore_guide_target', nt.short_name, nt.dir, dist_text(nt.dist))
+            end
+        end
+        local a = M.ahead(max_deg or 35, max_m or 8)
+        if a ~= nil and (nt == nil or a.obj ~= nt.obj) then
+            local dt = dist_text(a.dist)
+            if dt == L.t('at_feet') then
+                parts[#parts + 1] = L.t('ahead_here', a.text)
+            else
+                parts[#parts + 1] = L.t('ahead', dt, a.text)
+            end
+        elseif a == nil and nt == nil and obs == nil then
+            parts[#parts + 1] = L.t('ahead_none', max_m or 8)
+        end
+    end
+
+    return table.concat(parts, '；')
+end
+
+-- 供 turn.lua 在 J/L 短按转身 15° 后追加简短空间提示（是否对准目标 / 前方是否有墙 / 前方物件）。
+-- yaw_delta 为本次 AddYawInput 预计叠加的偏航角（同帧内 ControlRotation 尚未更新）。
+function M.turn_cue(yaw_delta)
+    local p = pawn()
+    if p == nil then return '' end
+    local pieces = {}
+
+    local cur = M.game_target()
+    if cur ~= nil then
+        return '；' .. L.t('explore_locked_ready', describe_actor_label(cur, false))
+    end
+
     local pl = world_loc(p)
-    if pl == nil then return nil end
-    local ok, f = pcall(function() return p:GetActorForwardVector() end)
-    if not ok or f == nil then return nil end
-    local fx, fy = f.X, f.Y
-    local flen = math.sqrt(fx * fx + fy * fy)
-    if flen < 0.01 then return nil end
-    fx, fy = fx / flen, fy / flen
-    max_deg = max_deg or 35
-    local max_cm = (max_m or 8) * 100
-    local arr = U.safe(function() return FindAllOf('BCS_InteractObject') end, nil)
-    if arr == nil then return nil end
-    local best = nil
-    for i = 1, #arr do
-        local o = arr[i]
-        if is_obj(o) and not is_dull(o) and not used_up(o) and not hidden_actor(o) then
-            local l = world_loc(o)
-            if l ~= nil then
-                local dx, dy, dz = l.X - pl.X, l.Y - pl.Y, l.Z - pl.Z
-                local d = math.sqrt(dx * dx + dy * dy + dz * dz)
-                if d <= max_cm and d > 1 then
-                    local ux, uy = dx, dy
-                    local ul = math.sqrt(ux * ux + uy * uy)
-                    if ul > 0.5 then
-                        ux, uy = ux / ul, uy / ul
-                        local dot = ux * fx + uy * fy
-                        if dot > 1 then dot = 1 elseif dot < -1 then dot = -1 end
-                        if math.deg(math.acos(dot)) <= max_deg and (best == nil or d < best.dist) then
-                            best = { obj = o, dist = d, name = spot_name(o), action = action_text(o), label = focus_text(o) }
-                        end
-                    end
-                end
+    local yaw = control_yaw(p) + (yaw_delta or 0)
+    local front = pl ~= nil and ray_clearance(p, pl, yaw, 250) or nil
+
+    local nt = nav_target_alive()
+    if nt ~= nil and pl ~= nil then
+        local dx, dy = nt.loc.X - pl.X, nt.loc.Y - pl.Y
+        local tang = math.deg(math.atan(dy, dx))
+        local rel = ((tang - yaw + 540) % 360) - 180
+        if math.abs(rel) <= 20 then
+            pieces[#pieces + 1] = L.t('explore_guide_aligned', nt.short_name, dist_text(nt.dist))
+            if front ~= nil and front < 90 then
+                pieces[#pieces + 1] = L.t('explore_obs_wall', dist_short(front))
+            elseif front ~= nil and front >= 130 then
+                pieces[#pieces + 1] = L.t('explore_obs_clear')
+            end
+            return '；' .. table.concat(pieces, '，')
+        end
+    end
+
+    if front ~= nil and front < 85 then
+        pieces[#pieces + 1] = L.t('explore_obs_wall', dist_short(front))
+    end
+    local _, list = collect_targets(600)
+    if list ~= nil and pl ~= nil then
+        for i = 1, #list do
+            local it = list[i]
+            local dx, dy = it.loc.X - pl.X, it.loc.Y - pl.Y
+            local tang = math.deg(math.atan(dy, dx))
+            local rel = ((tang - yaw + 540) % 360) - 180
+            if math.abs(rel) <= 25 then
+                pieces[#pieces + 1] = L.t('ahead', dist_text(it.dist), it.text)
+                break
             end
         end
     end
-    if best == nil then return nil end
-    local text = best.label
-    if text == '' then
-        if best.name ~= '' then
-            text = best.name
-            if best.action ~= '' then text = text .. '，' .. best.action end
-        elseif best.action ~= '' then
-            text = L.t('can_do', best.action)
-        else
-            text = L.t('interactable')
-        end
-    end
-    best.text = text
-    return best
+    if #pieces == 0 then return '' end
+    return '；' .. table.concat(pieces, '；')
 end
 
--- 正前方一句话（转身/看路用）。
-function M.ahead_text(max_deg, max_m)
-    if pawn() == nil then return nil end
-    local a = M.ahead(max_deg, max_m)
-    if a == nil then
-        return L.t('ahead_none', max_m or 8)
-    end
-    local dt = dist_text(a.dist)
-    if dt == L.t('at_feet') then return L.t('ahead_here', a.text) end
-    return L.t('ahead', dt, a.text)
-end
+-- ============================================================================
+-- 五、走近提醒 + 高频避障与导航引导循环（tick_fast 120ms / tick 慢循环）
+-- ============================================================================
 
--- 走近提醒：进入半径时只报一次；首次扫描只登记现存物件，不把开局身边的东西全念一遍。
 local near_announced = {}
 local near_primed = false
 
@@ -763,14 +1011,13 @@ end
 
 function M.tick_nearby()
     if CFG.explore_nearby == false then return nil end
-    if search_done() then return nil end
-    local p, list = nearby((CFG.explore_near_m or 3) * 100)
+    local p, list = collect_targets((CFG.explore_near_m or 2.8) * 100)
     if p == nil or list == nil then return nil end
     local seen = {}
     local fresh = nil
     for i = 1, #list do
         local it = list[i]
-        local key = U.full_name(it.obj)
+        local key = U.path_of(it.obj)
         seen[key] = true
         if not near_announced[key] then
             near_announced[key] = true
@@ -779,158 +1026,270 @@ function M.tick_nearby()
     end
     local first = not near_primed
     near_primed = true
-    -- 离开半径后允许重新提醒
     for key in pairs(near_announced) do
         if not seen[key] then near_announced[key] = nil end
     end
     if fresh == nil or first then return nil end
+    -- 若已有游戏准星锁定，不抢话
+    if M.game_target() ~= nil then return nil end
     local msg = near_phrase(fresh)
-    S.speak(msg)
+    S.speak(msg, 'ambient')
     U.log('explore: near %s', msg)
     return msg
 end
 
--- 切关/重生时重置提醒基线。
 function M.reset_nearby()
     near_announced = {}
     near_primed = false
+    nav_target = nil
+    last_game_target_path = ''
 end
 
--- 走不动提醒：按住方向时位移一直是 0，就说明前面被挡住了。
--- 只读 Pawn 自己的移动输入和速度，不模拟任何按键。
-local block_hits = 0
-local block_last_ms = 0
+-- 兼容保留：不再使用试错拉黑机制
+function M.mark_dull() end
+function M.clear_dull() end
 
-local function ui_open()
+local function ui_blocking_explore()
     if require('modal').visible() then return true end
-    local f = require('focus')
-    local cls = f.active_class and f.active_class() or ''
-    if cls:find('WB_GameMenu_C', 1, true) or cls:find('WB_Setting_C', 1, true) or cls:find('WB_Title_C', 1, true) then
-        return true
-    end
+    local cls = Focus().active_class and Focus().active_class() or nil
+    if cls ~= nil and cls ~= '' then return true end
     return false
 end
 
-function M.tick_blocked()
-    if CFG.blocked_tick == false then return nil end
-    local p = pawn()
-    if p == nil then return nil end
-    local lmi = U.safe(function() return p:GetLastMovementInputVector() end, nil)
-    local vel = U.safe(function() return p:GetVelocity() end, nil)
-    -- UE4SS returns FVector as table OR userdata; the old table-only check made
-    -- the blocked detector dead code (user: walking into a wall gives no warning).
-    local function vec2(v)
-        if v == nil then return nil end
-        local x = U.safe(function() return v.X end, nil)
-        local y = U.safe(function() return v.Y end, nil)
-        if type(x) ~= 'number' or type(y) ~= 'number' then return nil end
-        return x, y
+local cached_exploring = false
+local cached_exploring_ms = 0
+
+local function in_explore_fast()
+    local now = U.clock_ms()
+    if now - cached_exploring_ms < 450 then
+        return cached_exploring
     end
-    local ix, iy = vec2(lmi)
-    local vx, vy = vec2(vel)
-    if ix == nil or vx == nil then return nil end
-    local ilen = math.sqrt(ix * ix + iy * iy)
-    local speed = math.sqrt(vx * vx + vy * vy)
-    if ilen < 0.15 or speed > 40 then
-        block_hits = 0
-        return nil
+    cached_exploring_ms = now
+    if ui_blocking_explore() then
+        cached_exploring = false
+        return false
     end
-    block_hits = block_hits + 1
-    if block_hits < (CFG.blocked_samples or 4) then return nil end
-    block_hits = 0
-    if U.clock_ms() - block_last_ms < 5000 then return nil end
-    if ui_open() then return nil end
-    block_last_ms = U.clock_ms()
-    local dot = 1
-    local ok, fv = pcall(function() return p:GetActorForwardVector() end)
-    if ok and fv ~= nil then
-        local flen = math.sqrt(fv.X * fv.X + fv.Y * fv.Y)
-        if flen > 0.01 and ilen > 0.01 then
-            dot = (ix * fv.X + iy * fv.Y) / (ilen * flen)
-        end
+    local p = search_pawn()
+    if p == nil then
+        cached_exploring = false
+        return false
     end
-    local msg
-    if dot > 0.5 then
-        msg = L.t('blocked_front')
-    elseif dot < -0.5 then
-        msg = L.t('blocked_back')
-    else
-        msg = L.t('blocked_side')
+    -- 正在与交互物对话/选择奖励期间（CurrentInteractingObject 非空）暂停 3D 探索快循环，
+    -- 防止「已对准 X，按 E 查看」把刚弹出的灵魂开场台词掐断。
+    local sms = search_subsystem()
+    if sms ~= nil and is_live_obj(prop(sms, 'CurrentInteractingObject')) then
+        cached_exploring = false
+        return false
     end
-    S.speak(msg)
-    U.log('explore: blocked %s', msg)
-    return msg
+    cached_exploring = require('ui').is_exploring(require('ui').collect())
+    return cached_exploring
 end
 
--- 给测试和其它模块用：手动标记/清空“没反应”的交互物。
-function M.mark_dull(obj, text) mark_dull(obj, text) end
-function M.clear_dull() dull = {} end
+-- 低延迟撞墙/避障检测状态
+local block_hits = 0
+local block_last_ms = 0
+local prev_pos = nil
 
--- 关注点变化时朗读当前注视物的提示。
+local function vec2(v)
+    if v == nil then return nil end
+    local x = U.safe(function() return v.X end, nil)
+    local y = U.safe(function() return v.Y end, nil)
+    if type(x) ~= 'number' or type(y) ~= 'number' then return nil end
+    return x, y
+end
+
+-- 高频快循环（约 120ms，由 main.lua fast_tick 调用）：
+--   1) 游戏准星锁定变化 → 即刻播报「已对准 X，按 E 交互」
+--   2) 低延迟撞墙/阻挡检测（~240ms 即出声）+ 5 方向射线给出左/右绕行建议
+--   3) 向前逼近障碍预警（<85cm 提前提醒，避免撞上去才反应）
+--   4) 锁定目标的行进纠偏引导
+function M.tick_fast()
+    if CFG.explore_tick == false then return nil end
+    if not in_explore_fast() then
+        block_hits = 0
+        prev_pos = nil
+        last_game_target_path = ''
+        return nil
+    end
+    local p = search_pawn()
+    if p == nil then return nil end
+    local now = U.clock_ms()
+
+    -- 1. 游戏准星锁定真源（Tier 3）
+    local cur = M.game_target()
+    local cur_path = cur ~= nil and U.path_of(cur) or ''
+    if cur_path ~= last_game_target_path then
+        last_game_target_path = cur_path
+        if cur ~= nil then
+            local name = describe_actor_label(cur, false)
+            local act = action_text(cur)
+            if act == '' then act = prompt_text() end
+            local msg = act ~= '' and L.t('explore_locked_ready_act', name, act) or L.t('explore_locked_ready', name)
+            S.speak(msg, 'ui')
+            U.log('explore: lock_ready %s', msg)
+            last_lock_ready_ms = now
+            -- 锁定到目标后顺便清空已达成的导航引导计时
+            if nav_target == cur then last_guide_ms = now end
+            return msg
+        end
+    end
+
+    -- 2. 撞墙与接近障碍感知
+    if CFG.blocked_tick ~= false then
+        local pl = world_loc(p)
+        local ix, iy = vec2(U.safe(function() return p:GetLastMovementInputVector() end, nil))
+        local vx, vy = vec2(U.safe(function() return p:GetVelocity() end, nil))
+        local ilen = (ix ~= nil) and math.sqrt(ix * ix + iy * iy) or 0
+        local speed = (vx ~= nil) and math.sqrt(vx * vx + vy * vy) or 0
+        local moved = 999
+        if pl ~= nil and prev_pos ~= nil then
+            local mdx, mdy = pl.X - prev_pos.X, pl.Y - prev_pos.Y
+            moved = math.sqrt(mdx * mdx + mdy * mdy)
+        end
+        prev_pos = pl
+
+        local yaw = control_yaw(p)
+        local fx, fy = math.cos(math.rad(yaw)), math.sin(math.rad(yaw))
+        local input_forward = (ilen > 0.15) and ((ix * fx + iy * fy) / ilen) or 0
+
+        if ilen >= 0.15 and (speed < 35 or moved < 4) then
+            block_hits = block_hits + 1
+            -- 刚刚对准可交互物后的 1.8 秒内不报「前面挡住了」，避免撞到目标时把「已对准 X，按 E」掐断。
+            if block_hits >= 2 and (now - block_last_ms) >= 1800 and (now - last_lock_ready_ms) >= 1800 then
+                block_hits = 0
+                block_last_ms = now
+                local obs = M.sense_obstacles(350)
+                local msg
+                if input_forward < -0.5 then
+                    msg = L.t('blocked_back')
+                elseif cur ~= nil then
+                    -- 已对准目标仍往前顶：提醒直接交互，同时给绕行方向
+                    local name = describe_actor_label(cur, false)
+                    msg = L.t('explore_locked_ready', name) .. '；' .. M.escape_hint(obs)
+                elseif obs ~= nil then
+                    msg = L.t('explore_blocked_escape', M.escape_hint(obs))
+                elseif input_forward > 0.5 then
+                    msg = L.t('blocked_front')
+                else
+                    msg = L.t('blocked_side')
+                end
+                S.speak(msg, 'ui')
+                U.log('explore: blocked %s', msg)
+                return msg
+            end
+        else
+            block_hits = 0
+            -- 正在向前行走时做 1 条前方射线，提前预警贴近墙/吧台
+            if pl ~= nil and speed >= 35 and input_forward > 0.5 then
+                local fdist = ray_clearance(p, pl, yaw, 200)
+                if fdist ~= nil then
+                    if fdist > 125 then
+                        wall_warn_armed = true
+                    elseif fdist < 85 and wall_warn_armed and (now - last_wall_warn_ms) >= 2200 and cur == nil then
+                        wall_warn_armed = false
+                        last_wall_warn_ms = now
+                        local obs = M.sense_obstacles(350)
+                        local msg = L.t('explore_approach_wall', dist_short(fdist), M.escape_hint(obs))
+                        S.speak(msg, 'ui')
+                        U.log('explore: approach_wall %s', msg)
+                        return msg
+                    end
+                end
+            end
+        end
+
+        -- 3. 锁定目标行进引导（只在移动中且未准星锁定时温和纠偏，避免站着刷屏）
+        if cur == nil and speed >= 30 then
+            local nt = nav_target_alive()
+            if nt ~= nil then
+                local dist_changed = last_guide_dist == nil or math.abs(nt.dist - last_guide_dist) >= 100
+                local dir_changed = last_guide_hour ~= nil and nt.dir ~= last_guide_hour
+                local due = (now - last_guide_ms) >= 2000 and (dist_changed or dir_changed)
+                local periodic = (now - last_guide_ms) >= 3500
+                if due or periodic then
+                    last_guide_ms = now
+                    last_guide_dist = nt.dist
+                    last_guide_hour = nt.dir
+                    local msg
+                    if math.abs(nt.rel) <= 20 then
+                        msg = L.t('explore_guide_aligned', nt.short_name, dist_text(nt.dist))
+                    else
+                        msg = L.t('explore_guide_target', nt.short_name, nt.dir, dist_text(nt.dist))
+                    end
+                    S.speak(msg, 'ambient')
+                    U.log('explore: guide %s', msg)
+                    return msg
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- 保留兼容入口（已由 tick_fast 低延迟接管，避免 500ms 重复检测）
+function M.tick_blocked()
+    return nil
+end
+
 local scene_intro_done = false
 
 function M.tick()
     if CFG.explore_tick == false then return end
-    -- 标题/菜单/弹窗里也有玩家 Actor，但没有 3D 探索这回事：
-    -- 一旦在标题就播了定场句，真正的探索开场就永远不会再念（critic-6 实测过）。
-    if Focus().active_class() ~= nil then return end
-    if require('modal').visible() then return end
-    -- 只在这屏真有“可交互”图标时才算 3D 探索：标题画面也是酒吧场景渲染的，
-    -- 光看有没有玩家 Actor / 有没有酒桌会把它当探索（实测每次启动都误播定场句）。
+    if ui_blocking_explore() then return end
     if not require('ui').is_exploring(require('ui').collect()) then
-        -- 离开探索（回标题/进对局/进菜单）就把定场句复位：再进 3D 时要重新报方位。
         scene_intro_done = false
+        nav_target = nil
+        last_game_target_path = ''
         return
     end
-    -- 第一次进入探索时给一句定场：我在哪、附近有多少东西、有哪些键。
     if not scene_intro_done then
-        local _, nearby_list = nearby(1200)
-        local n = #(nearby_list or {})
+        local _, list, fam_extra = collect_targets()
+        local n = #(list or {})
         local done = search_done()
-        if n > 0 or done then
+        if n > 0 or done or fam_extra > 0 then
             scene_intro_done = true
-            -- 本存档的搜索阶段可能已经被游戏关掉（bIsWon），这时定场句
-            -- 不能再说「附近有 N 个」，要直接说「去桌前按回车」。
-            -- 本存档的搜索阶段常常一开始就已经结束（bIsWon），这时不能只说
-            -- 「没有可以交互的东西了」，还得把键位说清楚，否则盲人不知道下一步按什么。
-            local said = done and (M.table_hint() .. '；' .. L.t('scene_intro_keys'))
-                or L.t('scene_intro', n)
-            S.speak(said)
+            local cnt_str = search_count_phrase()
+            if cnt_str == '' then cnt_str = L.t('explore_search_zero') end
+            local said = L.t('explore_intro_v2', cnt_str, n)
+            if fam_extra > 0 then
+                said = said .. '；' .. L.t('explore_fam_extra', fam_extra)
+            end
+            S.speak(said, 'phase')
             U.log('explore: intro %s', said)
-            return said
-        end
-    end
-    local f = M.focused()
-    if f == nil then
-        last_focus_key = ''
-    else
-        local key = U.full_name(f.obj) .. '|' .. f.text
-        if key ~= last_focus_key then
-            last_focus_key = key
-            local ptext = ''
-            local okp, pt = pcall(function() return prompt_text() end)
-            if okp and pt ~= nil then ptext = pt end
-            local use_key = ptext ~= '' and 'E' or ((CFG.keys and CFG.keys.interact) or 'T')
-            local said = ptext ~= '' and L.t('prompt_use_e', ptext) or L.t('prompt_focus', f.text, use_key)
-            S.speak(said)
-            U.log('explore: %s', said:sub(1, 160))
             return said
         end
     end
     return M.tick_nearby()
 end
 
--- 给 F10 用的一句话：当前注视物 + 附近数量。
+-- 给 U / F10 用的探索状态摘要。
 function M.status()
-    local f = M.focused()
-    if search_done() and f == nil then
-        local _, list = nearby((CFG.explore_radius_m or 12) * 100)
-        if list == nil or #list == 0 then return M.table_hint() end
+    local cur = M.game_target()
+    local _, list, fam_extra = collect_targets()
+    local n = #(list or {})
+    local parts = {}
+    local cnt_str = search_count_phrase()
+    if cnt_str ~= '' then parts[#parts + 1] = cnt_str end
+
+    if cur ~= nil then
+        parts[#parts + 1] = L.t('explore_locked_ready', describe_actor_label(cur, false))
+    else
+        local nt = nav_target_alive()
+        if nt ~= nil then
+            parts[#parts + 1] = L.t('explore_guide_target', nt.short_name, nt.dir, dist_text(nt.dist))
+        end
     end
-    local n = M.remaining()
-    local head = f and L.t('focused_on', f.text) or L.t('not_facing')
-    local key = (CFG.keys and CFG.keys.scan) or 'P'
-    return head .. '；' .. L.t('scan_hint_left', n, key)
+
+    if n > 0 then
+        local key = (CFG.keys and CFG.keys.scan) or 'P'
+        parts[#parts + 1] = L.t('scan_hint_left', n, key)
+    else
+        parts[#parts + 1] = M.table_hint()
+    end
+    if fam_extra > 0 then
+        parts[#parts + 1] = L.t('explore_fam_extra', fam_extra)
+    end
+    return table.concat(parts, '；')
 end
 
 return M

@@ -524,7 +524,7 @@ function M.tick()
         local sig2 = 'discard|' .. tostring(d.need) .. '|' .. tostring(d.selected) .. '|' .. tostring(#d.cards)
         if sig2 == last_sig then return end
         last_sig = sig2
-        S.speak(M.discard_read(), 'ui')
+        S.speak(M.discard_read(), 'panel')
         return
     end
     local root = find()
@@ -541,7 +541,7 @@ function M.tick()
         last_focus = ftop
         focus_grace_until = U.clock_ms() + 1200
         local text = M.read()
-        if text ~= nil then S.speak(text, 'ui') end
+        if text ~= nil then S.speak(text, 'panel') end
         return
     end
     if ftop ~= last_focus then
@@ -579,7 +579,7 @@ function M.tick()
     if sig == last_sig then return end
     last_sig = sig
     local text = M.read()
-    if text ~= nil then S.speak(text, 'ui') end
+    if text ~= nil then S.speak(text, 'panel') end
 end
 
 return M

@@ -32,7 +32,8 @@ function M.yaw()
     local p = pc()
     if p == nil then return nil end
     local r = U.call(p, 'GetControlRotation')
-    if type(r) == 'table' then return r.Yaw or 0 end
+    local y = r ~= nil and U.safe(function() return r.Yaw end, nil) or nil
+    if type(y) == 'number' then return y end
     return nil
 end
 
@@ -43,8 +44,11 @@ local function add_yaw(units)
     return ok
 end
 
-local function ahead_suffix()
+local function ahead_suffix(delta_deg)
     local ex = require('explore')
+    if ex.turn_cue ~= nil then
+        return ex.turn_cue(delta_deg)
+    end
     if ex.ahead == nil then return '' end
     local a = ex.ahead(30, 6)
     if a == nil then return '' end
@@ -63,16 +67,16 @@ function M.turn(dir)
         add_yaw(HOLD_STEP_DEG * dir / DEG_PER_UNIT)
         if hold_total - hold_reported >= HOLD_REPORT_DEG then
             hold_reported = math.floor(hold_total / HOLD_REPORT_DEG) * HOLD_REPORT_DEG
-            S.speak(L.t('turned', math.floor(hold_total)))
+            S.speak(L.t('turned', math.floor(hold_total)) .. ahead_suffix(HOLD_STEP_DEG * dir), 'ui')
         end
         return HOLD_STEP_DEG * dir
     end
 
-    -- 短按：一步 15 度，并说出这一步和前方有什么
+    -- 短按：一步 15 度，并说出这一步和前方障碍/目标
     hold_total, hold_reported = STEP_DEG, 0
     add_yaw(STEP_DEG * dir / DEG_PER_UNIT)
-    local msg = L.t(dir < 0 and 'turn_left' or 'turn_right', STEP_DEG) .. ahead_suffix()
-    S.speak(msg)
+    local msg = L.t(dir < 0 and 'turn_left' or 'turn_right', STEP_DEG) .. ahead_suffix(STEP_DEG * dir)
+    S.speak(msg, 'ui')
     U.log('turn: %s', msg)
     return msg
 end
@@ -92,10 +96,10 @@ function M.ahead()
     local ex = require('explore')
     local text = ex.ahead_text(40, 8)
     if text == nil then
-        S.speak(L.t('not_walkable'))
+        S.speak(L.t('not_walkable'), 'ui')
         return nil
     end
-    S.speak(text)
+    S.speak(text, 'ui')
     U.log('turn: ahead %s', text)
     return text
 end
@@ -148,6 +152,8 @@ function M.face_actor(actor)
     local planar = math.sqrt(dx * dx + dy * dy)
     local yaw = math.deg(atan2(dy, dx))
     local pitch = math.deg(atan2(dz, planar))
+    -- 俯仰角限制在 [-25°, +25°]，避免对准高处的画或地面的兔子时把视线抬/压得太极端
+    if pitch > 25 then pitch = 25 elseif pitch < -25 then pitch = -25 end
     local ok = pcall(function()
         p:SetControlRotation({ Roll = 0, Yaw = yaw, Pitch = pitch, pitch = pitch })
     end)

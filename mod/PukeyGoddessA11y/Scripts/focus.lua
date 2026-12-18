@@ -36,6 +36,10 @@ local CLASS_LABELS = {
     WB_TrickList_C = 'ui_tricklist',
     WB_TrickList_Card_C = 'ui_trick_card',
     WB_TrickList_RankPanel_C = 'ui_trick_rank',
+    WB_SoulTrickResult_C = 'ui_soul_trick',
+    WB_SoulResult_C = 'ui_soul_result',
+    WB_ItemGet_C = 'ui_item_get',
+    WB_LevelUpOk_C = 'ui_level_up',
 }
 
 -- 去掉 _C 后缀后的类名 → 中文
@@ -195,13 +199,39 @@ local function component_speech(comp)
 end
 
 -- 依据组件名找对应文案：例如 NavButtonLeft ↔ TextBox_Left
+-- 注意：WB_Choise 同时有 TextBox_Left/Right 和 TextBox_UseMoneyLeft/Right（数字 10/50），
+-- 必须优先匹配非 UseMoney 的主标签，避免把金币数“50”当成按钮名念出「当前：右，50」。
 local function label_for_component(widget, comp, texts)
     local label, token = component_hint(comp)
     if token ~= nil then
+        local chosen = nil
         for _, it in ipairs(texts) do
-            if it.name:find('_' .. token, 1, true) then
-                return norm_text(it.text), label
+            if it.name:find('_' .. token, 1, true) and not it.name:find('UseMoney', 1, true) then
+                local s = norm_text(it.text)
+                if s ~= '' and not s:match('^%d+$') then
+                    chosen = s
+                    break
+                end
             end
+        end
+        if chosen == nil then
+            for _, it in ipairs(texts) do
+                if it.name:find('_' .. token, 1, true) and not it.name:find('UseMoney', 1, true) then
+                    chosen = norm_text(it.text)
+                    break
+                end
+            end
+        end
+        if chosen ~= nil and chosen ~= '' then
+            -- 若右侧确认带金币花费（如灵魂“喝下”需 50 金币），把价格顺手补在按钮名后
+            if token == 'Right' and widget ~= nil then
+                local use_r = U.safe(function() return widget.UseMoneyRight end, false) == true
+                local coin_r = U.safe(function() return widget.UseMoneyCountRight end, 0) or 0
+                if use_r and type(coin_r) == 'number' and coin_r > 0 then
+                    chosen = L.t('choice_with_coin', chosen, coin_r)
+                end
+            end
+            return chosen, label
         end
     end
     -- 只有两个文本时按左右顺序配对
@@ -419,11 +449,17 @@ end
 -- 有专属模块的控件：读它们自己的实现，不用通用拼接（否则会读进占位文本）
 local SPECIAL = {
     { 'WB_TrickList_C', 'tricklists' },
+    { 'WB_SoulTrickResult_C', 'tricklists' },
     { 'WB_GameMenu_C', 'menu' },
     { 'WB_MainGame_BeforeStart_V2_C', 'prep' },
     { 'WB_MainGame_SkillCard_C', 'hand' },
     { 'WB_MainGame_SelectSkillItem_C', 'carddetail' },
     { 'WB_DifficultySelect_C', 'screens' },
+    { 'WB_SoulResult_C', 'screens' },
+    { 'WB_RewardAcceptDialogue_C', 'screens' },
+    { 'WB_ItemGet_C', 'screens' },
+    { 'WB_LevelUpOk_C', 'screens' },
+    { 'WB_GameOver_C', 'screens' },
     { 'WB_TipsList_C', 'screens' },
     { 'WB_Ending_C', 'screens' },
     { 'WB_CommonDialogue_ForSearch_C', 'screens' },
@@ -514,7 +550,7 @@ local function track_choice_cur(line)
     if cur ~= '' then U.choice_current = cur end
     if cur ~= '' and cur ~= last_choice_cur and U.choice_visible then
         last_choice_cur = cur
-        require('speech').speak(L.t('choice_moved', cur), 'choice')
+        require('speech').speak(L.t('choice_moved', cur), 'nav')
     end
     return true
 end
@@ -560,10 +596,11 @@ function M.tick()
     end
     -- Speak only the current item; prefix with the screen name when the screen changes.
     local brief = current_only(w)
+    local cls_now = U.class_name(w) or ''
+    local first_screen = (M.last_class ~= cls_now)
     if brief ~= nil then
-        local cls = U.class_name(w) or ''
-        if M.last_class ~= cls then
-            M.last_class = cls
+        if first_screen then
+            M.last_class = cls_now
             line = class_label(w) .. '；' .. brief
         else
             line = brief
@@ -576,6 +613,13 @@ function M.tick()
         M.last_sig = nil
         return
     end
+    -- 灵魂 BUFF 选择屏（WB_CommonDialogue_ForSearch_C）与 WB_Choise_C 同时打开时，
+    -- 首帧由 screens.tick 自动念完整 BUFF 正文 + 选项，这里静默登记初始焦点，
+    -- 避免「选择；当前：左，不喝」把刚念出来的灵魂 BUFF 正文掐断；后续 A/D 切换照常播报。
+    if first_screen and cls_now == 'WB_Choise_C' and require('screens').search_dialogue_visible() then
+        M.last_sig = brief or line
+        return
+    end
     -- 「选项；A，B，？；当前：C」这种是选项列表的控件读法，顺序还是从当前项绕开
     -- 的，真正该听的是 state 播报的「剧情选项：…」。这里只记账，不出声。
     if track_choice_cur(line) then
@@ -583,21 +627,18 @@ function M.tick()
         return
     end
     last_choice_cur = ''
-    -- 酒瓶阶段的「选择；左：更改，右：就是它了；当前：左，更改」由 state 播报
-    -- （「选酒阶段。三瓶：…；B 定下这组酒，V 换一组」）接管，这里再念一遍只会打架。
-    -- 规则牌阶段的「选择；左：更改，右：接受；当前：左，更改」同样由 state 播报
-    -- （「规则牌。B 接受这张…」），这里再念一遍会把「不要按回车」挤掉。
+    -- 酒瓶阶段的「更改 / 就是它了」与规则牌阶段的「更改 / 接受」首帧由 state.observe 整屏播报，
+    -- 这里只静默登记首帧默认焦点（brief），避免刚进入阶段时抢话；
+    -- 后续玩家按 A/D 或方向键在左右按钮之间切换时（first_screen == false），照常走 nav 立即播报。
     local change_word = L.t('change_word')
     local accept_word = L.t('accept_word')
-    if change_word ~= '' and line:find(change_word, 1, true) ~= nil
-        and accept_word ~= '' and line:find(accept_word, 1, true) ~= nil then
-        M.last_sig = line
-        return
-    end
-    if U.BOTTLE_MARK ~= nil and change_word ~= '' and line:find(change_word, 1, true) ~= nil
-        and (line:find('就是它了', 1, true) ~= nil
-            or (accept_word ~= '' and line:find(accept_word, 1, true) ~= nil)) then
-        M.last_sig = line
+    local full_w_text = (cls_now == 'WB_Choise_C') and M.text_of(w) or line
+    if first_screen and change_word ~= '' and full_w_text:find(change_word, 1, true) ~= nil
+        and ((accept_word ~= '' and full_w_text:find(accept_word, 1, true) ~= nil)
+            or full_w_text:find('就是它了', 1, true) ~= nil
+            or full_w_text:find('Lock In', 1, true) ~= nil
+            or full_w_text:find('これで勝負', 1, true) ~= nil) then
+        M.last_sig = brief or line
         return
     end
     if line ~= M.last_sig then
@@ -606,13 +647,15 @@ function M.tick()
         -- 用方向键在菜单里移动时同一控件会连续给出不同的「当前：X」，必须每次都读。
         local now_ms = U.clock_ms()
         local prev = M.last_spoken or ''
-        if prev ~= '' and now_ms - (M.last_spoken_at or 0) < 3000 and prev:sub(1, #line) == line then
+        if prev ~= '' and now_ms - (M.last_spoken_at or 0) < 3000
+            and (prev:sub(1, #line) == line or prev:sub(-#line) == line) then
             M.last_sig = line
             return
         end
         M.last_spoken, M.last_spoken_at = line, now_ms
         M.last_sig = line
-        require('speech').speak(line)
+        -- 切屏首帧走排队（panel），同一屏内玩家手动移动焦点走立即打断（nav）
+        require('speech').speak(line, first_screen and 'panel' or 'nav')
         U.log('focus: ' .. line)
     end
 end
@@ -637,7 +680,7 @@ function M.tick_fast()
     M.last_card_path = path
     local ok, text = pcall(function() return require('hand').read(w, true) end)
     if ok and text ~= nil and text ~= '' then
-        require('speech').speak(text)
+        require('speech').speak(text, 'nav')
         U.log('focus: card ' .. text:sub(1, 160))
     end
 end

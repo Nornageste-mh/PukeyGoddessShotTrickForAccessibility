@@ -838,6 +838,12 @@ end
 -- 旧实现只收 CurrentFamRule，规则牌阶段拿不到任何文字，只剩一句「B 接受」。
 -- 自动播报和 U 共用这一份，避免两处各拼一份、口径漂移。
 local function rule_texts(items)
+    -- 优先直接从活体 WB_MainGame_SuggestFamRule_C（Skill Item Data / Dialogue）取完整规则名+正文，
+    -- 首帧就能拿到，避免淡入动画期间 ui.collect() 还没扫到正文导致只念「B 接受」。
+    local ok_s, direct = pcall(function() return require('screens').suggest_fam_rule() end)
+    if ok_s and type(direct) == 'string' and direct ~= '' then
+        return { direct }
+    end
     local raw, seen = {}, {}
     for _, item in ipairs(items) do
         local owner = item.owner or ''
@@ -1454,9 +1460,20 @@ function M.read_board()
     if menu.visible() then
         local text = menu.read()
         if text ~= nil then
-            S.speak(text)
+            S.speak(text, 'ui')
             U.log('state: gamemenu')
             return text
+        end
+    end
+    -- 灵魂 BUFF 选择屏（WB_CommonDialogue_ForSearch_C）开启时，按 U 优先读完整 BUFF 正文 + 选项，
+    -- 不再只报「桌面；2 个选项：不喝 / 喝下」。
+    local ok_sd, sd_vis = pcall(function() return require('screens').search_dialogue_visible() end)
+    if ok_sd and sd_vis then
+        local sd_txt = U.safe(function() return require('screens').read() end, nil)
+        if sd_txt ~= nil and sd_txt ~= '' then
+            S.speak(sd_txt, 'ui')
+            U.log('state: search_dialogue %s', sd_txt:sub(1, 180))
+            return sd_txt
         end
     end
     -- 未知的全屏 UINav 界面（难度选择、结算、GameOver、灵魂结果等）：
@@ -1468,25 +1485,26 @@ function M.read_board()
         and not fw:find('WB_MainGame_Board') then
         local text = Focus.read()
         if text ~= nil then
-            S.speak(text)
+            S.speak(text, 'ui')
             U.log('state: screen %s', fw)
             return text
         end
     end
-    -- 没有焦点控件的整屏界面（奖励、难度、GameOver 等）：直接念屏幕文字。
+    -- 没有焦点控件的整屏界面（奖励、难度、GameOver 等）：优先用 screens 结构化朗读，再退回整屏文字。
     for _, cls in ipairs({ 'WB_RewardAcceptDialogue_C', 'WB_DifficultySelect_C', 'WB_GameOver_C',
-                           'WB_SoulResult_C', 'WB_Ending_C', 'WB_Credits_C', 'WB_TipsList_C' }) do
+                           'WB_LevelUpOk_C', 'WB_SoulResult_C', 'WB_Ending_C', 'WB_Credits_C', 'WB_TipsList_C' }) do
         if front_screen_visible(cls) then
-            -- 制作人员：界面上的滚动字幕不是 TextBlock，改读 staffroll 的离线数据（分页）。
             local text = nil
             if cls == 'WB_Credits_C' then
                 text = require('staffroll').read()
+            else
+                text = U.safe(function() return require('screens').read() end, nil)
             end
             if text == nil or text == '' then
                 text = Focus.screen_text(12)
             end
             if text ~= nil and text ~= '' then
-                S.speak(text)
+                S.speak(text, 'ui')
                 U.log('state: screen_text %s', cls)
                 return text
             end
@@ -1496,7 +1514,7 @@ function M.read_board()
         local ex = require('explore').status()
         local scan_key = (CFG.keys and CFG.keys.scan) or 'P'
         local text = ex or L.t('explore_scene_short', scan_key)
-        S.speak(text)
+        S.speak(text, 'ui')
         U.log('state: exploration')
         return text
     end
@@ -1510,7 +1528,7 @@ function M.read_board()
         local fi, fitem = nil, nil
         if #gs > 0 then fi, fitem = M.focused_glass(gs) end
         if fi ~= nil then text = text .. L.t('glass_focus', glass_text(fitem, fi)) end
-        S.speak(text)
+        S.speak(text, 'ui')
         U.log('state: effect glass %s', text)
         return text
     end
@@ -1521,7 +1539,7 @@ function M.read_board()
         local fi, fitem = nil, nil
         if #gs > 0 then fi, fitem = M.focused_glass(gs) end
         if fi ~= nil then text = text .. L.t('glass_focus', glass_text(fitem, fi)) end
-        S.speak(text)
+        S.speak(text, 'ui')
         U.log('state: checking alcohol')
         return text
     end
@@ -1532,7 +1550,7 @@ function M.read_board()
         if no_ui and not require('modal').visible() then
             local ex = require('explore').status()
             if ex ~= nil then
-                S.speak(ex)
+                S.speak(ex, 'ui')
                 U.log('state: exploration (pawn)')
                 return ex
             end
@@ -1934,6 +1952,7 @@ end
 -- 选杯阶段的高亮变化由游戏自己处理（左右方向键），模组只跟踪 IsFocused
 -- 并在切换时补一句「当前第 N 杯」，这样盲人按方向键也能知道选到了哪杯。
 local last_glass_focus = nil
+local glass_stage_entered = false
 -- 规则牌阶段「当前这句规则」的签名：牌面内容变了（按 V 换了一张、正文刚刷出来）
 -- 时要补念——阶段名没变时 observe 会提前 return，必须单独看签名。
 local last_rule_sig = nil
@@ -1981,6 +2000,7 @@ function M.tick()
     if CFG.glass_tick == false then return end
     if not (glass_guide_shown() or M.effect_glass_stage()) then
         last_glass_focus = nil
+        glass_stage_entered = false
         -- 不要在这里清 glass_picked：引导控件会闪烁，清了同一回合就能重复选杯
         -- （用户实测 Z/X/C 连按会白喝两杯）。清标记交给回合号变化。
         return
@@ -1988,6 +2008,7 @@ function M.tick()
     if glass_picked and not M.effect_glass_stage() then
         -- 已经选过一杯，等魔女选杯/乾杯，屏幕上的高亮不再念（避免两杯都报成"当前"）。
         last_glass_focus = nil
+        glass_stage_entered = false
         return
     end
     local glasses = M.glasses()
@@ -2000,9 +2021,11 @@ function M.tick()
     end
     local key = tostring(idx) .. ':' .. tostring(item.id)
     if key == last_glass_focus then return end
+    local first_focus = not glass_stage_entered
+    glass_stage_entered = true
     last_glass_focus = key
     local text = L.t('glass_focus', glass_text(item, idx))
-    S.speak(text)
+    S.speak(text, first_focus and 'panel' or 'nav')
     U.log('state: %s', text)
 end
 
@@ -2039,7 +2062,12 @@ function M.observe(list)
     -- 以前「桌上只要还有杯子就报选杯」，会在倒酒动画、准备屏里误报
     -- 「按 Z/X/C 喝」；09:13 与 11:02 两次卡死现场听到的正是这句。
     local phase
-    if effect_ui then
+    local ok_sd0, sd_open = pcall(function() return require('screens').search_dialogue_visible() end)
+    local in_explore_ui = U.safe(function() return require('ui').is_exploring(list or {}) end, false) == true
+    if (ok_sd0 and sd_open) or in_explore_ui then
+        -- 3D 探索与灵魂 BUFF 选择屏期间严禁误判对局阶段（防止残留规则/确认框在探索里误报 phase=rule 撞车）
+        phase = ''
+    elseif effect_ui then
         phase = 'effect_glass'
     elseif trick_ui or prep_ui then
         phase = ''
@@ -2305,6 +2333,13 @@ function M.observe(list)
         said = txt
         S.speak(said)
     else
+        -- 灵魂 BUFF 选择屏（WB_CommonDialogue_ForSearch_C）弹出时，screens.tick 已完整播报
+        -- 「灵魂名 + BUFF 正文 + 不喝/喝下与金币花费」，这里不重复念裸选项把正文掐断。
+        local ok_sd, sd_vis = pcall(function() return require('screens').search_dialogue_visible() end)
+        if ok_sd and sd_vis then
+            U.choice_visible = false
+            return
+        end
         local ci = choice_info(list)
         local labels = ci and ci.labels or {}
         -- 给 focus 留个记号：这一段由这里播报，控件那边别再念一遍。

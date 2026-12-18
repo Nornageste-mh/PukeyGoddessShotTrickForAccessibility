@@ -182,7 +182,7 @@ function M.tick_approach()
     if text == last_approach then return nil end
     last_approach = text
     if text == '' then return nil end
-    S.speak(text)
+    S.speak(text, 'ambient')
     U.log('approach: %s', text:sub(1, 120))
     return text
 end
@@ -198,10 +198,10 @@ function M.re_read()
     local r = M.read()
     local text = r and U.trim(r.text or '') or ''
     if text == '' then
-        S.speak(L.t('reread_empty'))
+        S.speak(L.t('reread_empty'), 'ui')
         return
     end
-    S.speak(text, 'story')
+    S.speak(text, 'story', true)
     U.log('dialogue: re-read %s', text:sub(1, 120))
 end
 

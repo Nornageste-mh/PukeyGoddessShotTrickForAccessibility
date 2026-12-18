@@ -104,7 +104,7 @@ local function snapshot(list)
     return found
 end
 
-local function say_if_changed(key, value)
+local function say_if_changed(key, value, kind)
     if last_value[key] == value then
         pending[key] = nil
         return
@@ -118,16 +118,77 @@ local function say_if_changed(key, value)
     if p.n < 2 then return end
     pending[key] = nil
     last_value[key] = value
-    S.speak(value)
+    S.speak(value, kind)
     U.log('announce: %s=%s', key, value)
+end
+
+-- 直接读活体 WB_MainGame_CurrentFamRule_C 的两个规则槽（TextBlock_SkillName 与 TextBlock_SkillName2），
+-- 补全 famrule 本地化名字+效果正文；两槽独立跟踪，魔女新增第二条规则或修改规则时都能立刻自动朗读。
+local last_fam_slots = { [1] = nil, [2] = nil }
+
+local function tb_text(w, field)
+    local tb = U.safe(function() return w[field] end, nil)
+    if tb == nil then return '' end
+    local vis = U.safe(function() return tb:IsVisible() end, true)
+    if vis == false then return '' end
+    local s = clean(U.text_of(tb))
+    if s == '' or U.is_placeholder(s) then return '' end
+    return s
+end
+
+local function announce_fam_rules(only_prime)
+    local fam = require('famrule')
+    local cur1, cur2 = nil, nil
+    local arr = U.safe(function() return FindAllOf('WB_MainGame_CurrentFamRule_C') end, nil) or {}
+    for _, w in ipairs(arr) do
+        local p = U.path_of(w) or ''
+        if p ~= '' and not p:find('Default__', 1, true) and U.safe(function() return w:IsVisible() end, false) == true then
+            local t1 = tb_text(w, 'TextBlock_SkillName')
+            local t2 = tb_text(w, 'TextBlock_SkillName2')
+            if t1 ~= '' and fam.find(t1) ~= nil then cur1 = fam.describe(t1) end
+            if t2 ~= '' and fam.find(t2) ~= nil then cur2 = fam.describe(t2) end
+            if cur1 ~= nil or cur2 ~= nil then break end
+        end
+    end
+    -- 兜底：也看一眼 BCS_MainGameSubsystem.CurrentFamSkill（HUD 刚出现前就已写入）
+    if cur1 == nil then
+        for _, sub in ipairs(U.safe(function() return FindAllOf('BCS_MainGameSubsystem') end, nil) or {}) do
+            local p = U.path_of(sub) or ''
+            if p ~= '' and not p:find('Default__', 1, true) then
+                local sk = U.safe(function() return sub.CurrentFamSkill end, nil)
+                local nm = sk ~= nil and U.safe(function() return sk.ItemName:ToString() end, '') or ''
+                nm = clean(nm)
+                if nm ~= '' and fam.find(nm) ~= nil then
+                    cur1 = fam.describe(nm)
+                    break
+                end
+            end
+        end
+    end
+    local slots = { cur1, cur2 }
+    for idx = 1, 2 do
+        local v = slots[idx]
+        if v ~= nil and v ~= '' and v ~= last_fam_slots[idx] then
+            last_fam_slots[idx] = v
+            if not only_prime then
+                local line = L.t('fam_rule_active', v)
+                S.speak(line, 'rule')
+                U.log('announce: rule%d=%s', idx, line)
+            end
+        elseif v == nil then
+            last_fam_slots[idx] = nil
+        end
+    end
 end
 
 local function announce_values(list)
     local found = snapshot(list)
     for key, value in pairs(found) do
-        say_if_changed(key, value)
+        if key ~= 'rule' then
+            say_if_changed(key, value)
+        end
     end
-    -- 某项从界面上消失（例如规则卡收起）时清掉待定值，下次出现再报。
+    -- 某项从界面上消失时清掉待定值，下次出现再报。
     for key in pairs(pending) do
         if found[key] == nil then pending[key] = nil end
     end
@@ -229,11 +290,13 @@ function M.tick()
         for key, value in pairs(found) do
             last_value[key] = value
         end
+        announce_fam_rules(true)
         primed = true
         announce_alcohol(list)
         U.log('announce: primed (%d items)', #list)
         return
     end
+    announce_fam_rules(false)
     announce_values(list)
     announce_alcohol(list)
     -- 手牌数量变化（抽牌/弃牌）也念一句，盲人不用按 Y 追问。
@@ -262,6 +325,7 @@ function M.reset()
     last_choice_sig = ''
     alcohol_primed = false
     last_alcohol = {}
+    last_fam_slots = { [1] = nil, [2] = nil }
 end
 
 function M.status()

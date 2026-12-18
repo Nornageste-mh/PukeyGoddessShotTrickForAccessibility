@@ -167,32 +167,313 @@ function M.difficulty()
     return table.concat(parts, '；')
 end
 
--- 难度选择自动播报：焦点落到卡片上会立即改变难度，所以“选中变化”和“焦点到按钮”都要说。
--- 只在难度界面可见时工作，离开时清状态。
+-- 难度选择 + 正文面板（灵魂 BUFF 选择、奖励确认、灵魂结算、规则修改、中期升级结算）自动播报。
+-- 统一维护各面板的签名，只在首次出现或内容变化时朗读一次，避免漏读或刷屏。
+M._auto_sigs = M._auto_sigs or {}
+M._growth_start_lv = nil
+
+local function track_auto(key, text, kind)
+    if text == nil or text == '' then
+        M._auto_sigs[key] = nil
+        return false
+    end
+    if M._auto_sigs[key] == text then return false end
+    M._auto_sigs[key] = text
+    require('speech').speak(text, kind)
+    U.log('screens: auto[%s] %s', key, text:sub(1, 200))
+    return true
+end
+
+-- 当前与灵魂/奖励对话框配对的 WB_Choise_C（不喝 / 喝下 + 金币花费）。
+local function search_choice_suffix()
+    local ok, list = pcall(function() return FindAllOf('WB_Choise_C') end)
+    if not ok or type(list) ~= 'table' then return '' end
+    local best, best_idx = nil, -1
+    for _, w in ipairs(list) do
+        local p = U.path_of(w)
+        if p ~= nil and not p:find('Default__', 1, true) and U.safe(function() return w:IsVisible() end, false) == true then
+            local idx = tonumber(p:match('_(%d+)$')) or 0
+            if idx > best_idx then best, best_idx = w, idx end
+        end
+    end
+    if best == nil then return '' end
+    local left = field_text(best, 'TextBox_Left')
+    if left == '' then left = field_text(best, 'Text_Left') end
+    local right = field_text(best, 'TextBox_Right')
+    if right == '' then right = field_text(best, 'Text_Right') end
+    if left == '' or right == '' then return '' end
+    local use_r = U.safe(function() return best.UseMoneyRight end, false) == true
+    local coin_r = U.safe(function() return best.UseMoneyCountRight end, 0) or 0
+    if use_r and type(coin_r) == 'number' and coin_r > 0 then
+        return L.t('soul_choice_cost', left, right, coin_r)
+    end
+    return L.t('soul_choice_free', left, right)
+end
+
+function M.search_dialogue_visible()
+    return live_widget('WB_CommonDialogue_ForSearch_C') ~= nil
+        or live_widget('WB_ItemGet_C') ~= nil
+end
+
+-- 奖励确认对话框（WB_RewardAcceptDialogue_C）：标题 + 主说明 + 副说明。
+function M.reward_accept()
+    local w = live_widget('WB_RewardAcceptDialogue_C')
+    if w == nil then return nil end
+    local parts, seen = {}, {}
+    local function add(s)
+        s = U.trim(s or '')
+        if s == '' or U.is_placeholder(s) or seen[s] then return end
+        seen[s] = true
+        parts[#parts + 1] = s
+    end
+    add(field_text(w, 'Text_Heading'))
+    add(field_text(w, 'Text_DescMain'))
+    add(field_text(w, 'Text_DescSub'))
+    if #parts == 0 then
+        for _, t in ipairs(child_texts(w)) do add(t) end
+    end
+    if #parts == 0 then return nil end
+    return table.concat(parts, '；')
+end
+
+-- 灵魂结算屏（WB_SoulResult_C）：灵魂名 + 说明 + 4 项属性及加成 + OK 提示。
+function M.soul_result()
+    local w = live_widget('WB_SoulResult_C')
+    if w == nil then return nil end
+    local parts = { L.t('ui_soul_result') }
+    local sname = field_text(w, 'SoulPopupNameText')
+    local sdesc = field_text(w, 'SoulPopupDescriptionText')
+    if sname ~= '' then parts[#parts + 1] = sname end
+    if sdesc ~= '' then parts[#parts + 1] = sdesc end
+    local stats = {}
+    local rows = {
+        { 'Label_Alcohol', 'AlcoholMaxValueText', 'AlcoholMaxBonusText', 'stat_alcohol_max' },
+        { 'Label_InitialHand', 'InitialHandValueText', 'InitialHandBonusText', 'stat_hand_initial' },
+        { 'Label_HandLimit', 'HandLimitValueText', 'HandLimitBonusText', 'stat_hand_limit' },
+        { 'Label_LP', 'LPValueText', 'LPBonusText', 'stat_lp' },
+    }
+    for _, r in ipairs(rows) do
+        local lab = field_text(w, r[1])
+        local val = field_text(w, r[2])
+        local bon = field_text(w, r[3])
+        if val ~= '' then
+            if lab == '' then lab = L.t(r[4]) end
+            local s = lab .. ' ' .. val
+            if bon ~= '' and bon ~= '(+0)' and bon ~= '0' then s = s .. ' ' .. bon end
+            stats[#stats + 1] = s
+        end
+    end
+    if #stats > 0 then parts[#parts + 1] = table.concat(stats, '，') end
+    if #parts == 1 then return nil end
+    parts[#parts + 1] = L.t('growth_ok_hint')
+    return table.concat(parts, '；')
+end
+
+-- 规则牌 / 酒鬼女神修改规则面板（WB_MainGame_SuggestFamRule_C）：
+-- 直接读 Skill Item Data 的 ItemName（经 famrule 补全完整正文），并用 Dialogue 子控件兜底。
+function M.suggest_fam_rule()
+    local w = live_widget('WB_MainGame_SuggestFamRule_C')
+    if w == nil then return nil end
+    local fam = require('famrule')
+    local name, body = nil, nil
+    local si = U.safe(function() return w['Skill Item Data'] end, nil)
+    if si ~= nil then
+        local iname = field_text(si, 'ItemName')
+        if iname ~= '' then
+            local id = fam.find(iname)
+            if id ~= nil then
+                local r = fam.get(id)
+                if r ~= nil then
+                    name = r.name ~= '' and r.name or iname
+                    body = r.desc ~= '' and r.desc or nil
+                end
+            else
+                name = iname
+            end
+        end
+    end
+    local dlg = U.safe(function() return w.Dialogue end, nil)
+    if dlg ~= nil then
+        local h = field_text(dlg, 'Text_Heading')
+        local m = field_text(dlg, '00_Text_Main')
+        if m == '' then m = field_text(dlg, 'Text_Main') end
+        if h ~= '' and (name == nil or name == '') then
+            local id = fam.find(h)
+            if id ~= nil then
+                local r = fam.get(id)
+                if r ~= nil then
+                    name = r.name ~= '' and r.name or h
+                    if body == nil and r.desc ~= '' then body = r.desc end
+                end
+            else
+                name = h
+            end
+        end
+        if m ~= '' then
+            if name == nil or name == '' then
+                local bn = fam.name_for_desc and fam.name_for_desc(m) or nil
+                if bn ~= nil and bn ~= '' then name = bn end
+            end
+            if body == nil or body == '' then body = m end
+        end
+    end
+    if body ~= nil then body = body:gsub('。$', '') end
+    if name ~= nil and name ~= '' and body ~= nil and body ~= '' then
+        return name .. '；' .. body
+    end
+    if name ~= nil and name ~= '' then return name end
+    if body ~= nil and body ~= '' then return body end
+    return nil
+end
+
+-- 中期结算/升级屏与 GameOver 成长面板（WB_GameOver_C + WB_LevelUpOk_C）：
+-- 读 WB_GameOver_Gauge（等级/经验）与 WB_GameOver_StatusUp（各属性旧值→新值）。
+function M.growth()
+    local gw = live_widget('WB_GameOver_C')
+    local okw = live_widget('WB_LevelUpOk_C')
+    if gw == nil and okw == nil then return nil end
+
+    local parts = {}
+    local cur_lv, max_lv, cur_xp, next_xp = '', '', '', ''
+    if gw ~= nil then
+        local gauge = U.safe(function() return gw.WB_GameOver_Gauge end, nil)
+        if gauge ~= nil then
+            cur_lv = field_text(gauge, 'Text_CurrentLevel')
+            max_lv = field_text(gauge, 'Text_MaxLevel')
+            cur_xp = field_text(gauge, 'Text_CurrentXP')
+            next_xp = field_text(gauge, 'Text_NextXP')
+        end
+    end
+
+    local lv_num = tonumber(cur_lv)
+    local leveled_up = false
+    if lv_num ~= nil and M._growth_start_lv ~= nil and lv_num > M._growth_start_lv then
+        leveled_up = true
+        parts[#parts + 1] = L.t('growth_levelup', tostring(M._growth_start_lv), cur_lv, max_lv ~= '' and max_lv or '?')
+    else
+        parts[#parts + 1] = L.t('growth_title')
+        if cur_lv ~= '' then
+            parts[#parts + 1] = L.t('growth_level', cur_lv, max_lv ~= '' and max_lv or '?')
+        end
+    end
+    if cur_xp ~= '' and next_xp ~= '' then
+        parts[#parts + 1] = L.t('growth_xp', cur_xp, next_xp)
+    end
+
+    -- 收集归属于 WB_GameOver_C 的 WB_GameOver_StatusUp_C 行
+    local stats = {}
+    if gw ~= nil then
+        local pref = U.path_of(gw) .. '.'
+        local ok, rows = pcall(function() return FindAllOf('WB_GameOver_StatusUp_C') end)
+        if ok and type(rows) == 'table' then
+            local ordered = {}
+            for _, r in ipairs(rows) do
+                local rp = U.path_of(r)
+                if rp ~= nil and (rp:sub(1, #pref) == pref or not rp:find('Default__', 1, true)) and U.is_visible(r) then
+                    ordered[#ordered + 1] = { path = rp, w = r }
+                end
+            end
+            table.sort(ordered, function(a, b) return a.path < b.path end)
+            local seen = {}
+            for _, item in ipairs(ordered) do
+                local r = item.w
+                local cat = field_text(r, 'Text_Category')
+                if cat == '' then cat = ftext(U.safe(function() return r['Category Text'] end, nil)) end
+                local oldv = field_text(r, 'Text_Old')
+                local newv = field_text(r, 'Text_New')
+                local old_n = U.safe(function() return r['Old Value'] end, nil)
+                local new_n = U.safe(function() return r['New Value'] end, nil)
+                if oldv == '' and type(old_n) == 'number' then oldv = tostring(old_n) end
+                if newv == '' and type(new_n) == 'number' then newv = tostring(new_n) end
+                if cat ~= '' and not seen[cat] then
+                    seen[cat] = true
+                    if newv ~= '' and oldv ~= '' and newv ~= oldv then
+                        stats[#stats + 1] = L.t('growth_stat_up', cat, oldv, newv)
+                    elseif oldv ~= '' then
+                        stats[#stats + 1] = cat .. ' ' .. oldv
+                    end
+                end
+            end
+        end
+    end
+    if #stats > 0 then parts[#parts + 1] = table.concat(stats, '，') end
+    if okw ~= nil then parts[#parts + 1] = L.t('growth_ok_hint') end
+    if #parts <= 1 and not leveled_up and okw == nil then return nil end
+    return table.concat(parts, '；')
+end
+
 function M.tick()
+    -- 1. 难度选择
     local w = live_widget('WB_DifficultySelect_C')
     if w == nil then
         M._diff_sel, M._diff_focus = nil, nil
-        return
-    end
-    local sel = U.safe(function() return w.SelectedDifficulty end, nil)
-    if type(sel) == 'number' and sel ~= M._diff_sel then
-        M._diff_sel = sel
-        local normal = U.safe(function() return w.Card_Normal end, nil)
-        local hard = U.safe(function() return w.Card_Hard end, nil)
-        local card = sel == 1 and hard or normal
-        local title = card ~= nil and field_text(card, 'TitleText') or ''
-        if title ~= '' then
-            require('speech').speak(L.t('diff_pick', title), 'ui')
+    else
+        local sel = U.safe(function() return w.SelectedDifficulty end, nil)
+        if type(sel) == 'number' and sel ~= M._diff_sel then
+            M._diff_sel = sel
+            local normal = U.safe(function() return w.Card_Normal end, nil)
+            local hard = U.safe(function() return w.Card_Hard end, nil)
+            local card = sel == 1 and hard or normal
+            local title = card ~= nil and field_text(card, 'TitleText') or ''
+            if title ~= '' then
+                require('speech').speak(L.t('diff_pick', title), 'ui')
+            end
+        end
+        local label, kind = difficulty_focus_label(w)
+        if label ~= nil and kind == 'button' then
+            local sig = tostring(label)
+            if sig ~= M._diff_focus then
+                M._diff_focus = sig
+                require('speech').speak(L.t('current_item', label), 'ui')
+            end
         end
     end
-    local label, kind = difficulty_focus_label(w)
-    if label ~= nil and kind == 'button' then
-        local sig = tostring(label)
-        if sig ~= M._diff_focus then
-            M._diff_focus = sig
-            require('speech').speak(L.t('current_item', label), 'ui')
+
+    -- 2. 灵魂对话 BUFF / 物品获得说明（WB_CommonDialogue_ForSearch_C / WB_ItemGet_C）
+    local sd = M.search_dialogue()
+    if sd ~= nil then
+        local c = search_choice_suffix()
+        local full = (c ~= '') and (sd .. '；' .. c) or sd
+        track_auto('search_dialogue', full, 'choice')
+    else
+        M._auto_sigs['search_dialogue'] = nil
+    end
+
+    -- 3. 奖励接受确认对话框（WB_RewardAcceptDialogue_C）
+    track_auto('reward_accept', M.reward_accept(), 'story')
+
+    -- 4. 灵魂结算屏（WB_SoulResult_C）
+    track_auto('soul_result', M.soul_result(), 'story')
+
+    -- 5. 酒鬼女神修改规则面板（WB_MainGame_SuggestFamRule_C）：
+    --    规则二选一阶段由 state.observe 负责带「B 接受，V 换一张」播报；
+    --    若非 rule 阶段（如魔女直接修改/套用规则，或 state 漏判），由这里补读完整规则名与正文。
+    local sfr = M.suggest_fam_rule()
+    if sfr ~= nil then
+        local st_phase = U.safe(function() return require('state').phase_now() end, '')
+        if st_phase ~= 'rule' then
+            track_auto('suggest_fam_rule', L.t('fam_rule_active', sfr), 'rule')
+        else
+            M._auto_sigs['suggest_fam_rule'] = sfr
         end
+    else
+        M._auto_sigs['suggest_fam_rule'] = nil
+    end
+
+    -- 6. 中期结算/升级屏（WB_GameOver_C + WB_LevelUpOk_C）：
+    --    WB_GameOver_C 刚出现时记下起始等级；等 WB_LevelUpOk_C 出现（经验条滚动定格）后一次性播报最终结果。
+    local gw = live_widget('WB_GameOver_C')
+    local okw = live_widget('WB_LevelUpOk_C')
+    if gw ~= nil and M._growth_start_lv == nil then
+        local gauge = U.safe(function() return gw.WB_GameOver_Gauge end, nil)
+        local lv = gauge ~= nil and tonumber(field_text(gauge, 'Text_CurrentLevel')) or nil
+        if lv ~= nil then M._growth_start_lv = lv end
+    elseif gw == nil and okw == nil then
+        M._growth_start_lv = nil
+        M._auto_sigs['growth'] = nil
+    end
+    if okw ~= nil then
+        track_auto('growth', M.growth(), 'story')
     end
 end
 
@@ -236,9 +517,15 @@ function M.ending()
     return L.t('ending_title', table.concat(parts, '，'))
 end
 
--- 3D 搜索交互对话：标题/正文 + InteractPointData 里的奖励说明。
+-- 3D 搜索交互对话（七宗罪/七美德灵魂 BUFF 选择 & 获得物品）：标题/正文 + InteractPointData。
 function M.search_dialogue()
     local w = live_widget('WB_CommonDialogue_ForSearch_C')
+    if w == nil then
+        local ig = live_widget('WB_ItemGet_C')
+        if ig ~= nil then
+            w = U.safe(function() return ig.Dialogue_Frame end, nil)
+        end
+    end
     if w == nil then return nil end
     local parts = {}
     local seen = {}
@@ -252,15 +539,27 @@ function M.search_dialogue()
     add(field_text(w, 'Text_Heading'))
     add(field_text(w, 'Text_Sub'))
     local data = U.safe(function() return w.InteractPointData end, nil)
-    if data ~= nil then
-        local names = {
-            'RewardChoiceTitle', 'RewardChoiceDescriptionMain', 'RewardChoiceDescriptionSub',
-            'RewardAcceptTitle', 'RewardAcceptDescriptionMain', 'RewardAcceptDescriptionSub',
+    if data ~= nil and #parts < 2 then
+        -- Text_Heading/Text_Sub 已由控件填好（标题 + BUFF 正文）；只有缺失时才从数据资产补齐，
+        -- 避免把前一句已经念过的灵魂台词（RewardChoiceDescriptionMain）再重复念一遍。
+        local choice_names = {
+            'RewardChoiceTitle', 'RewardChoiceDescriptionSub', 'RewardChoiceDescriptionMain',
         }
-        for _, name in ipairs(names) do
+        for _, name in ipairs(choice_names) do
             local v = U.safe(function() return data[name] end, nil)
             if v ~= nil then
                 if type(v) == 'string' then add(v) else add(ftext(v)) end
+            end
+        end
+        if #parts == 0 then
+            local accept_names = {
+                'RewardAcceptTitle', 'RewardAcceptDescriptionMain', 'RewardAcceptDescriptionSub',
+            }
+            for _, name in ipairs(accept_names) do
+                local v = U.safe(function() return data[name] end, nil)
+                if v ~= nil then
+                    if type(v) == 'string' then add(v) else add(ftext(v)) end
+                end
             end
         end
     end
@@ -350,6 +649,12 @@ function M.read()
     if out ~= nil then return out end
     out = M.difficulty()
     if out ~= nil then return out end
+    out = M.growth()
+    if out ~= nil then return out end
+    out = M.soul_result()
+    if out ~= nil then return out end
+    out = M.reward_accept()
+    if out ~= nil then return out end
     out = M.tips()
     if out ~= nil then return out end
     out = M.ending()
@@ -357,7 +662,12 @@ function M.read()
     out = M.credits()
     if out ~= nil then return out end
     out = M.search_dialogue()
-    if out ~= nil then return out end
+    if out ~= nil then
+        local c = search_choice_suffix()
+        return (c ~= '') and (out .. '；' .. c) or out
+    end
+    out = M.suggest_fam_rule()
+    if out ~= nil then return L.t('fam_rule_active', out) end
     return nil
 end
 

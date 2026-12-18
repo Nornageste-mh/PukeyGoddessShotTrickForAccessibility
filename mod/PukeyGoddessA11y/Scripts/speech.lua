@@ -27,7 +27,7 @@ local muted_until = 0
 -- 扫描、控件、播报、确认提示）一律不占用缓冲区，R 只读最后一条。
 local history = {}
 local HISTORY_MAX = 40
-local BUFFERED = { story = true, choice = true }
+local BUFFERED = { story = true, choice = true, rule = true, panel = true }
 
 local function remember(text, kind)
     if not BUFFERED[kind] then return false end
@@ -81,16 +81,25 @@ local function say_record(text, kind)
     f:close()
 end
 
--- ── 朗读排程 ─────────────────────────────────────────────────────────────
--- 语音桥每收到一条 SPEAK 就先 Stop 掉上一条，所以「长句还没念完就被下一条掐掉」
--- 是所有长播报的共同问题（回合结算、选杯三杯、酒瓶三瓶……）。
--- 这里按「预估朗读时长」排队：上一条没念完就先攒着，攒着的每拍放一条。
--- 用户主动按键（kind == 'ui'）和剧情/选项不排队——按键必须立刻有反应，
--- 剧情是玩家正等着听的东西，宁可打断前一條播报。
+-- ── 四级语音优先级 + NVDA/SAPI 原生排队 ───────────────────────────────────
+-- 语音桥支持两条指令：
+--   SPEAK|<文本> ：先调 Nvda.Stop() 再说（立即打断，0 延迟响应玩家按键）；
+--   QUEUE|<文本> ：不调 Nvda.Stop()，直接交给 NVDA/SAPI 原生队列无缝衔接，
+--                  按玩家自己的真实语速连续念完，绝不掐死前句、绝不丢弃。
+--
+-- 四级优先级（与作者对齐）：
+--   P0（最高 · 立即打断 SPEAK|）：玩家主动操作、焦点手动切换、3D 撞墙与准星锁定
+--       kind = 'ui' / 'nav' / 'urgent' 或 force = true
+--   P1（高 · 排队不丢弃 QUEUE|）：剧情台词（kind = 'story'）
+--   P2（中 · 排队不丢弃 QUEUE|）：实时规则、卡牌/解锁、灵魂 BUFF、升级结算、弹窗、核心阶段
+--       kind = 'rule' / 'choice' / 'panel' / 'phase' / 'card' / 'modal' / 默认 nil
+--   P3（低 · 忙时跳过、闲时 QUEUE|）：3D 走近提醒、行进纠偏、靠近门提示
+--       kind = 'ambient'
 local queue = {}
-local QUEUE_MAX = 4
-local QUEUE_TTL = 8000
 local busy_until = 0
+local recent_at = {}
+
+local IMMEDIATE_KINDS = { ui = true, nav = true, urgent = true }
 
 local function text_len(text)
     local ok, n = pcall(utf8.len, text)
@@ -98,26 +107,33 @@ local function text_len(text)
     return #text
 end
 
--- NVDA 中文大约 10 字/秒，加 0.3 秒启动开销；长句封顶 7 秒（再长就让它被打断）。
+-- 仅用于估算 NVDA 是否正在忙（供 P3 ambient 决定是否跳过），不用于延迟投递 P1/P2。
 local function estimate_ms(text)
     local n = text_len(text)
-    local ms = 300 + n * 100
-    if ms < 600 then ms = 600 end
-    if ms > 7000 then ms = 7000 end
+    local ms = 300 + n * 85
+    if ms < 500 then ms = 500 end
+    if ms > 9000 then ms = 9000 end
     return ms
 end
 
-local function deliver(text, kind)
+local function deliver(text, kind, interrupt)
+    local now_ms = U.clock_ms()
     last_text, last_at = text, os.time()
-    busy_until = U.clock_ms() + estimate_ms(text)
+    recent_at[text] = now_ms
+    local est = estimate_ms(text)
+    if interrupt then
+        busy_until = now_ms + est
+    else
+        local base = busy_until > now_ms and busy_until or now_ms
+        busy_until = math.min(base + est, now_ms + 20000)
+    end
     remember(text, kind)
     say_record(text, kind)
     if CFG.latency_log then
-        -- 与语音桥日志对齐：桥在同一次投递里打印 "speak ... text=..."，
-        -- 两者相减就是“排队 → NVDA”的交接时间（我们能控制的那一段）。
-        U.log('speak@ %.0f %s', U.clock_ms(), text:sub(1, 40))
+        U.log('speak@ %.0f [%s/%s] %s', now_ms, interrupt and 'INT' or 'QUE', tostring(kind or '-'), text:sub(1, 40))
     end
-    return append('SPEAK|' .. text)
+    local cmd = interrupt and 'SPEAK|' or 'QUEUE|'
+    return append(cmd .. text)
 end
 
 function M.speak(text, kind, force)
@@ -125,52 +141,47 @@ function M.speak(text, kind, force)
     if text == '' then return false end
     if not M.queue_path then return false end
     text = text:gsub('[\r\n]+', ' ')
-    local now = os.time()
-    -- 剧情台词在界面上会停留很久，游戏偶尔会把它再推一次；窗口给长一点，
-    -- 避免同一句台词八秒后又念一遍。
-    -- 用户按 M 叫停后的一小段时间里，只有明确按键反馈才允许出声：
-    -- 否则自动播报/延迟补报会在「别念了」之后接着念，听起来像没听懂指令。
-    if muted_until ~= nil and U.clock_ms() < muted_until then
-        local explicit = force or kind == 'ui'
-        if not explicit then return false end
+    local now_ms = U.clock_ms()
+    local is_p0 = (force == true) or (kind ~= nil and IMMEDIATE_KINDS[kind] == true)
+
+    -- 用户按 F6 停止后的短静音窗口：只有明确按键反馈（P0）允许出声。
+    if muted_until ~= nil and now_ms < muted_until then
+        if not is_p0 then return false end
     end
-    -- 按键触发的朗读在 5 秒内重按会一声不出，玩家会以为键坏了：压到 2 秒。
-    local window = (kind == 'story') and 14 or 2
-    if not force and text == last_text and now - last_at <= window then
-        return true -- 同一句不重念（R 键重读走 force，不受影响）
+
+    -- 近期去重（防同一句在队列里连发两遍；R/强制重读走 force 不受限）
+    local win_ms = (kind == 'story') and 12000 or 1800
+    local prev_ms = recent_at[text]
+    if not force and prev_ms ~= nil and (now_ms - prev_ms) <= win_ms then
+        return true
     end
-    -- 没传 kind 的多是状态播报/延迟回调：排队会互相覆盖，直接说。
-    local immediate = force or kind == nil or kind == 'ui' or kind == 'story' or kind == 'choice'
-    if immediate then
-        -- 立即类（按键反馈、剧情、选项）插播，但不丢掉还在排队的阶段播报：
-        -- 那些信息玩家还没听过，扔了就再也听不到了。
-        return deliver(text, kind)
+    -- 定期清理过期去重记录
+    if (now_ms % 5000) < 150 then
+        for k, t in pairs(recent_at) do
+            if now_ms - t > 15000 then recent_at[k] = nil end
+        end
     end
-    if U.clock_ms() >= busy_until then return deliver(text, kind) end
-    -- 排队：同一个 kind 只留最新的一条（旧的状态已经过时了）。
-    for i = #queue, 1, -1 do
-        if queue[i].kind == kind then table.remove(queue, i) end
+
+    -- P0：玩家主动操作 / 紧急安全提示 → 立即打断并播报
+    if is_p0 then
+        queue = {}
+        return deliver(text, kind, true)
     end
-    queue[#queue + 1] = { text = text, kind = kind, t = U.clock_ms() }
-    while #queue > QUEUE_MAX do table.remove(queue, 1) end
-    last_text, last_at = text, now
-    if CFG.latency_log then U.log('speak~ queued %s', text:sub(1, 40)) end
-    return true
+
+    -- P3：低优先级环境提示 → NVDA 正在念 P0/P1/P2 时直接跳过，绝不排队添乱
+    if kind == 'ambient' then
+        if now_ms < busy_until then return false end
+        return deliver(text, kind, false)
+    end
+
+    -- P1（story）与 P2（rule/choice/panel/phase/card/modal/默认 nil）：
+    -- 全部走 NVDA/SAPI 原生队列（QUEUE|），绝不互相掐死、绝不丢弃！
+    return deliver(text, kind, false)
 end
 
--- 主循环每拍调用：上一条念完就放下一条。
--- 排队超过 QUEUE_TTL 的信息一律作废：阶段早就变了，念出来只会误导玩家。
+-- 原生队列由 SpeechBridge/NVDA 自身按真实语速调度，tick 仅作兼容保留。
 function M.tick()
-    if #queue == 0 then return end
-    local now = U.clock_ms()
-    while #queue > 0 and now - (queue[1].t or 0) > QUEUE_TTL do
-        local stale = table.remove(queue, 1)
-        U.log('speak~ drop stale %s', tostring(stale and stale.text or ''):sub(1, 30))
-    end
-    if #queue == 0 then return end
-    if now < busy_until then return end
-    local item = table.remove(queue, 1)
-    if item ~= nil then deliver(item.text, item.kind) end
+    return
 end
 
 function M.queue_size()

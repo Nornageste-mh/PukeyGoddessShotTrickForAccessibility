@@ -168,10 +168,15 @@ internal static class Program
         {
             case "SPEAK":
                 if (arg.Length == 0) return;
-                Speak(arg);
+                Speak(arg, interrupt: true);
+                break;
+            case "QUEUE":
+                if (arg.Length == 0) return;
+                Speak(arg, interrupt: false);
                 break;
             case "STOP":
                 Nvda.Stop();
+                Sapi.Stop();
                 _speakUntilTicks = 0;
                 WriteStatus(ready: true, speaking: false, last: _lastText);
                 Log("stop");
@@ -184,23 +189,24 @@ internal static class Program
                 break;
             default:
                 // 兼容直接写文本
-                Speak(line);
+                Speak(line, interrupt: true);
                 break;
         }
     }
 
-    private static void Speak(string text)
+    private static void Speak(string text, bool interrupt)
     {
+        var now = Environment.TickCount64;
+        var ms = Math.Clamp(350 + text.Length * 110L, 500, 45000);
         if (!Nvda.Test())
         {
             _nvdaOk = false;
-            if (Sapi.Speak(text))
+            if (Sapi.Speak(text, interrupt))
             {
                 _lastText = text;
-                var ms2 = Math.Clamp(350 + text.Length * 110L, 500, 45000);
-                _speakUntilTicks = Environment.TickCount64 + ms2;
+                _speakUntilTicks = interrupt ? (now + ms) : (Math.Max(now, _speakUntilTicks) + ms);
                 WriteStatus(ready: true, speaking: true, last: text);
-                Log($"sapi len={text.Length} text={Truncate(text, 80)}");
+                Log($"sapi mode={(interrupt ? "int" : "que")} len={text.Length} text={Truncate(text, 80)}");
                 return;
             }
             WriteStatus(ready: false, speaking: false, last: "nvda-not-running");
@@ -210,13 +216,13 @@ internal static class Program
 
         _nvdaOk = true;
         _lastText = text;
-        // 新的朗读打断旧的，避免 F2/F3 排队等待。
-        Nvda.Stop();
+        // interrupt=true：玩家按键/紧急操作，立刻打断；
+        // interrupt=false：剧情/规则/灵魂BUFF/阶段播报，走 NVDA 原生队列无缝排队、绝不掐死前句。
+        if (interrupt) Nvda.Stop();
         var ok = Nvda.Speak(text);
-        var ms = Math.Clamp(350 + text.Length * 110L, 500, 45000);
-        _speakUntilTicks = Environment.TickCount64 + ms;
+        _speakUntilTicks = interrupt ? (now + ms) : (Math.Max(now, _speakUntilTicks) + ms);
         WriteStatus(ready: true, speaking: ok, last: text);
-        Log($"speak len={text.Length} ok={ok} est={ms}ms text={Truncate(text, 80)}");
+        Log($"{(interrupt ? "speak" : "queue")} len={text.Length} ok={ok} est={ms}ms text={Truncate(text, 80)}");
     }
 
     private static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";
@@ -253,7 +259,7 @@ internal static class Program
         private static object? _voice;
         private static bool _failed;
 
-        public static bool Speak(string text)
+        public static bool Speak(string text, bool interrupt = true)
         {
             if (_failed) return false;
             try
@@ -265,7 +271,9 @@ internal static class Program
                     _voice = Activator.CreateInstance(t);
                     if (_voice == null) { _failed = true; return false; }
                 }
-                _voice.GetType().InvokeMember("Speak", System.Reflection.BindingFlags.InvokeMethod, null, _voice, new object[] { text, 1 });
+                // SVSFlagsAsync = 1（排队），SVSFPurgeBeforeSpeak = 2（打断）
+                var flags = interrupt ? 3 : 1;
+                _voice.GetType().InvokeMember("Speak", System.Reflection.BindingFlags.InvokeMethod, null, _voice, new object[] { text, flags });
                 return true;
             }
             catch
@@ -273,6 +281,16 @@ internal static class Program
                 _failed = true;
                 return false;
             }
+        }
+
+        public static void Stop()
+        {
+            if (_failed || _voice == null) return;
+            try
+            {
+                _voice.GetType().InvokeMember("Speak", System.Reflection.BindingFlags.InvokeMethod, null, _voice, new object[] { "", 3 });
+            }
+            catch { }
         }
     }
 

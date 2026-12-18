@@ -274,22 +274,67 @@ function M.read_all(w)
 end
 
 M._last_index = 0
+M._last_widget = nil
+M._last_btn = nil
+
+local function button_focus_label(w)
+    local comp = U.safe(function() return w.CurrentComponent end)
+    if comp == nil then return nil end
+    local cp = U.path_of(comp) or ''
+    if cp == '' then return nil end
+    if cp:find('OkButton', 1, true) then return L.t('dialog_ok') end
+    if cp:find('BackButton', 1, true) then return L.t('button_back') end
+    local nav = U.safe(function() return comp.NavText end)
+    if nav ~= nil then
+        local s = U.trim(U.text_of(nav) or '')
+        if s ~= '' and not U.is_placeholder(s) then return s end
+    end
+    return nil
+end
 
 function M.tick()
     if CFG.trick_tick == false then return end
     local w = M.find()
     if w == nil then
         M._last_index = 0
+        M._last_widget = nil
+        M._last_btn = nil
         return
     end
+    local wp = U.path_of(w) or ''
+    local fresh_open = (wp ~= M._last_widget)
+    if fresh_open then
+        M._last_widget = wp
+        M._last_index = 0
+        M._last_btn = nil
+        -- 新开解锁/图鉴画面时清掉已解锁缓存，防止刚喝下灵魂解锁的新卡被旧缓存判成未解锁。
+        unlocked_cache = nil
+    end
+    local cls = U.class_name(w) or ''
+    local is_unlock_screen = cls:find('WB_SoulTrickResult', 1, true) ~= nil
     local cards = M.cards(w)
     local i = M.index(w, cards)
     if i ~= nil and i ~= M._last_index then
         M._last_index = i
+        M._last_btn = nil
         local si = M.item(cards[i])
         local text = M.describe(si, M.id_of(si), i)
+        if fresh_open and is_unlock_screen then
+            text = L.t('soul_trick_unlock', text)
+        end
         U.log('trick: %s', text)
-        require('speech').speak(text)
+        require('speech').speak(text, 'story')
+        return
+    end
+    if i == nil then
+        local blab = button_focus_label(w)
+        if blab ~= nil and blab ~= M._last_btn then
+            M._last_btn = blab
+            M._last_index = 0
+            local line = L.t('current_item', blab)
+            U.log('trick: btn %s', line)
+            require('speech').speak(line, 'ui')
+        end
     end
 end
 

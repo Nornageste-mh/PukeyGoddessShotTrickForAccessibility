@@ -466,6 +466,8 @@ local function fast_tick()
         Dialogue.tick_approach()
         -- 手牌/技能卡焦点：快循环读卡（120ms，避免快速换卡漏读）
         Focus.tick_fast()
+        -- 3D 探索快循环：游戏准星锁定播报、低延迟撞墙/障碍感知、锁定目标行进引导
+        if CFG.explore_tick ~= false then Explore.tick_fast() end
         -- 查看手牌面板：面板内换卡也走快循环，否则 300ms 主循环会漏掉快速翻动
         Hand.panel_tick()
     end)

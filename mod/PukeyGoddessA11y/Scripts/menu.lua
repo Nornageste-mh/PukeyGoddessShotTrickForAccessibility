@@ -190,7 +190,7 @@ function M.tick()
     if text ~= M._last then
         M._last = text
         U.log('menu: %s', text)
-        require('speech').speak(text)
+        require('speech').speak(text, 'nav')
     end
 end
 
