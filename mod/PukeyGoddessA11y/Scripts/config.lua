@@ -31,6 +31,9 @@ return {
     -- 而且会和 dialogue/focus 的定向朗读重复。按 F2 可手动整屏朗读。
     ui_tick = false,
 
+    -- 场景动画与漫画分镜影像口述（遵循模组口述规范，不抢读对白）
+    audio_description = true,
+
     -- 扫描间隔（毫秒）
     tick_interval_ms = 500,
 
@@ -81,6 +84,9 @@ say_log = false,
         focus = 'H',      -- 读控件焦点
         left = 'J',       -- 左转
         right = 'L',      -- 右转
+        look_up = 'PAGE_UP',     -- 3D 视角抬头
+        look_down = 'PAGE_DOWN', -- 3D 视角低头
+        look_reset = 'HOME',     -- 3D 视角回平（0°）
         ahead = 'K',      -- 前方是什么
         near = 'N',       -- 走近提醒开关
         announce = 'M',   -- 主动播报开关

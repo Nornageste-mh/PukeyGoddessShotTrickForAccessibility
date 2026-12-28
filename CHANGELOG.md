@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 未发布（开发中） | 2026-12-28 | 控件与场景导航去啰唆（去「当前：/当前选中：/手牌：」冗余前缀、修状态确认复读、精简 3D 探索进场与 `lock_ready` 冷却去重、修弹窗穿透与 `prep` 边缘提示连刷）；新增 3D 视角上下俯仰与回平（`PageUp`/`PageDown`/`Home`，原生 `SetControlRotation`）；手牌改读真实当前等级效果（`SkillItemRanks`）；新增场景动画/过场影片/漫画分镜影像口述模块（`cutscene.lua`，33 项脚本核实条目，P2 排队不抢对白） |
 | 0.0.0.9-alpha | 2026-12-18 | 3D 探索盲玩重构（真实碰撞过滤/分房间/双高度射线避障/准星转向提示）；核心正文自动朗读（灵魂 BUFF 选择含价格、技能卡解锁、奖励领取、规则双槽位、中期升级结算屏）；四级优先级原生语音排队（`SpeechBridge.exe` 新增 `QUEUE|`，修复概率漏读与频繁掐断）；对局按钮/选杯/选项导航即时播报与菜单去重修复 |
 | 0.0.0.8-alpha | 2026-12-16 | 规则牌正文自动朗读（规则屏 `SuggestFamRule` 正文 + 按正文反查规则名）；技能卡选杯高亮跟读与查验结果；第 2 回合起选酒界面不再误判为规则牌（可见 chooser 文案优先、能力仅兜底；回合间瓶板/倒酒/「本回合结束」不误报不重复） |
 | 0.0.0.7-alpha | 2026-12-15 | 换酒 `V` 金币不足仍能换的守卫修复；对决准备手牌行/焦点朗读修复（`A`/`D` 换牌、`W`/`S`/方向键换焦点、边缘提示）；**首次公开仓库**（README 对齐本作系列文案、新增致玩家道歉段、LICENSE/NOTICE/合规说明）；同日重新打包发布：**发布包不再附带安装脚本**，解压得到 `PukeyGoddessA11y\` 文件夹后手动复制到 `ue4ss\Mods\`（版本号不变） |
@@ -22,6 +23,30 @@
 | 0.0.0.5-alpha | 2026-12-14 | 制作人员分页朗读（`DT_StaffRoll` 1126 行，每页 8 行）；菜单灵魂说明不刷屏；`F8` 帮助补翻页键 |
 | 0.0.0.4-alpha | 2026-12-14 | 技能卡阶段、弃牌阶段；梵诡规则正文（离线 `famrule.lua`）；弹窗 `F9`/`Backspace`；界面导航；BAD END 结算；选杯改 `Select(pawn)` 修掉 0 度通关；图鉴/卡牌详情；简中 / 英 / 日提示（`zh-hant` 复用简中） |
 | 0.0.0.1–0.0.0.3 | 2026-12-13 前后 | 内部迭代：标题/难度/3D 探索/剧情对话/选项/桌面 HUD/酒瓶/选杯/结算等基础能力；未单独发布 |
+
+---
+
+## 未发布（2026-12-28 开发中，静态校验通过、已部署待实机验收）
+
+**一、控件与场景导航去啰唆与防重复（`focus.lua`、`prep.lua`、`state.lua`、`explore.lua`、`lang.lua`）**
+
+- **去除冗余前缀**：菜单与对局选项浏览（`focus.lua`）不再每步加「当前：」或「右，」；选杯高亮（`state.lua`）去掉「当前选中：」；对决准备换牌（`prep.lua`）去掉「手牌：」与按钮「按钮。」后缀，直接报简洁名称与必要状态。
+- **修复重复与弹窗穿透**：修复 `focus.lua` 切进状态确认等单按钮屏时的连报；为 `prep.tick` / `prep.arrow_hint` 补 `modal.visible()` 守卫，彻底阻止弹窗期间按键穿透触发对决准备边缘提示，并将边缘提示改为 700ms 防连刷、每屏仅首次附带按键说明；`state.lua` 选杯高亮增加 2 拍防抖与 2.5s 同杯冷却；`explore.lua` 精简进场提示（不再每进一次探索重念整套快捷键，修复 `。；` 标点），并为 `lock_ready` 增加 2.5s 同目标冷却去重。
+- **快循环优化**：`main.lua` 在弹窗可见时跳过 `Focus.tick_fast` / `Explore.tick_fast` / `Hand.panel_tick`，减少无效扫描。
+
+**二、3D 探索视角上下俯仰与回平（`turn.lua`、`main.lua`、`config.lua`、`lang.lua`）**
+
+- 基于游戏原生 `GetControlRotation` / `SetControlRotation` 新增俯仰角控制（不模拟鼠标、不受 Y 轴反转设置影响，安全限幅 `[-60°, +60°]`）：`PageUp` 抬头、`PageDown` 低头（短按 10°、按住连续）、`Home` 一键回平至 0°；实时播报仰角/俯角与准星目标，均可在 `config.lua` 自定义键位并已加入 `F8` 帮助。
+
+**三、手牌真实等级效果读取（`hand.lua`）**
+
+- 改为从 `BCS_PlayerProgressSubsystem.SkillItemRanks` 读取每张手牌的真实当前等级，按真实等级读取 `SkillDataMap -> RankDataMap[rank-1].SkillDescriptionMain` 与 `RankRequiredAlcohol[rank]`（缺省回退离线对应等级表），Lv.2 及以上在卡名后标注等级。
+
+**四、场景动画与漫画分镜影像口述（`cutscene.lua`、`screens.lua`、`main.lua`、`config.lua`、`lang.lua`）**
+
+- 新增 `cutscene.lua`：只读追踪原生 `UMediaPlayer`（`MP_EventScript` / `MP_Comic_Movie` / `MP_MainGame_Runskill`，排除待机循环播放器）、`LevelSequenceActor`（`LS_PukePlayer`）以及 `WB_ShowImageCommand_C` / `WB_ComicEvent_C` 的 `UImage` 贴图资产名。
+- 严格遵循「有官方脚本依据才口述、不猜不剧透」原则，首批接入 33 项已核实过场影片、技能动画、钥匙展示与漫画分镜（带「画面：」前缀，走 P2 排队不打断对白）；`I` 键在纯图片页与漫画页同步复用该口述；未收录资产仅记一次去重日志供后续核图。
+- 校验：`check_lua` 29/29、`check_lang_keys` 508 键 / 3 表对齐 / 323 引用、`check_lang_dupes` 与 `check_globals` 全绿。
 
 ---
 

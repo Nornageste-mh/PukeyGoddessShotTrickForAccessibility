@@ -1952,6 +1952,9 @@ end
 -- 选杯阶段的高亮变化由游戏自己处理（左右方向键），模组只跟踪 IsFocused
 -- 并在切换时补一句「当前第 N 杯」，这样盲人按方向键也能知道选到了哪杯。
 local last_glass_focus = nil
+local last_glass_none_ticks = 0
+local last_glass_spoken_key = nil
+local last_glass_spoken_ms = 0
 local glass_stage_entered = false
 -- 规则牌阶段「当前这句规则」的签名：牌面内容变了（按 V 换了一张、正文刚刷出来）
 -- 时要补念——阶段名没变时 observe 会提前 return，必须单独看签名。
@@ -2000,6 +2003,7 @@ function M.tick()
     if CFG.glass_tick == false then return end
     if not (glass_guide_shown() or M.effect_glass_stage()) then
         last_glass_focus = nil
+        last_glass_none_ticks = 0
         glass_stage_entered = false
         -- 不要在这里清 glass_picked：引导控件会闪烁，清了同一回合就能重复选杯
         -- （用户实测 Z/X/C 连按会白喝两杯）。清标记交给回合号变化。
@@ -2008,6 +2012,7 @@ function M.tick()
     if glass_picked and not M.effect_glass_stage() then
         -- 已经选过一杯，等魔女选杯/乾杯，屏幕上的高亮不再念（避免两杯都报成"当前"）。
         last_glass_focus = nil
+        last_glass_none_ticks = 0
         glass_stage_entered = false
         return
     end
@@ -2015,15 +2020,26 @@ function M.tick()
     if #glasses == 0 then return end
     local idx, item = M.focused_glass(glasses)
     if idx == nil then
-        -- 焦点移到「返回/跳过」等非杯子按钮：清掉记录，移回杯子时才会再念一次。
-        last_glass_focus = nil
+        -- 连续两拍以上焦点不在杯子上才清记录，防止动画瞬间抖动导致同一杯复读。
+        last_glass_none_ticks = last_glass_none_ticks + 1
+        if last_glass_none_ticks >= 2 then
+            last_glass_focus = nil
+        end
         return
     end
+    last_glass_none_ticks = 0
     local key = tostring(idx) .. ':' .. tostring(item.id)
     if key == last_glass_focus then return end
+    local now_ms = U.clock_ms()
+    if key == last_glass_spoken_key and (now_ms - last_glass_spoken_ms) < 2500 then
+        last_glass_focus = key
+        return
+    end
     local first_focus = not glass_stage_entered
     glass_stage_entered = true
     last_glass_focus = key
+    last_glass_spoken_key = key
+    last_glass_spoken_ms = now_ms
     local text = L.t('glass_focus', glass_text(item, idx))
     S.speak(text, first_focus and 'panel' or 'nav')
     U.log('state: %s', text)

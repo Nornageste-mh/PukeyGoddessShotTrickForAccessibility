@@ -453,7 +453,6 @@ function M.read()
     end
     local akey = (require('config').keys or {}).accept or 'B'
     parts[#parts + 1] = L.t('prep_continue', akey)
-    parts[#parts + 1] = L.t('hand_nav_hint')
     return table.concat(parts, '；')
 end
 
@@ -496,11 +495,17 @@ local last_focus = nil
 local overlay_on = false
 local focus_grace_until = 0
 local arrow_pending = nil
+local edge_hint_shown = false
+local last_edge_ms = 0
 
 -- A/D/W/S/方向键按下时由 main.lua 调用：只登记，不立刻说话。
--- 焦点若跟着动了，tick 会读新焦点；250ms 后焦点还没动（到了边缘），tick 才补读当前焦点 + 按键提示。
--- 弃牌阶段由弃牌播报接管，这里不登记，免得抢话。
+-- 焦点若跟着动了，tick 会读新焦点；250ms 后焦点还没动（到了边缘），tick 才补读当前焦点。
+-- 弹窗打开或弃牌阶段不登记，免得穿透或抢话。
 function M.arrow_hint()
+    if require('modal').visible() then
+        arrow_pending = nil
+        return nil
+    end
     local ok, vis = pcall(function() return M.visible() end)
     if not ok or not vis then return nil end
     if M.discard_info() ~= nil then return nil end
@@ -509,11 +514,16 @@ function M.arrow_hint()
 end
 
 function M.tick()
+    -- 弹窗盖在画面之上时让位，防止弹窗内按方向键穿透触发对决准备的边缘提示。
+    if require('modal').visible() then
+        arrow_pending = nil
+        return
+    end
     -- 不能只看 active_class：实测这个界面在内存里常驻、CurrentComponent 还停在别处，
     -- 导致「开始对决」这句从来没被念过（critic-5 指出的可发现性缺口）。
     local ok, vis = pcall(function() return M.visible() end)
     if not ok or not vis then
-        last_sig, last_focus, overlay_on, arrow_pending = nil, nil, false, nil
+        last_sig, last_focus, overlay_on, arrow_pending, edge_hint_shown = nil, nil, false, nil, false
         return
     end
     -- 弃牌阶段：手牌数/已选数一变就播报，别让盲人靠猜。
@@ -562,16 +572,26 @@ function M.tick()
         end
         return
     end
-    -- 方向键按了但焦点没动（到了边缘）：补读当前焦点 + 按键提示。
+    -- 方向键按了但焦点没动（到了边缘）：只补读简洁的当前焦点（带 700ms 防连刷），
+    -- 仅首次到边缘附带一次简短按键提示，避免连续按方向键反复念长提示。
     if arrow_pending ~= nil then
         if ftop ~= arrow_pending.focus then
             arrow_pending = nil
         elseif U.clock_ms() - arrow_pending.at >= 250 then
             arrow_pending = nil
-            local line = focus_label(ftop)
-            if line ~= nil then
-                U.log('prep: arrow hint focus=%s', tostring(ftop))
-                S.speak(line .. '；' .. L.t('hand_nav_arrow'), 'ui', true)
+            local now_ms = U.clock_ms()
+            if now_ms - last_edge_ms >= 700 then
+                local line = focus_label(ftop)
+                if line ~= nil then
+                    last_edge_ms = now_ms
+                    U.log('prep: arrow hint focus=%s', tostring(ftop))
+                    if not edge_hint_shown then
+                        edge_hint_shown = true
+                        S.speak(line .. '；' .. L.t('hand_nav_arrow'), 'ui', true)
+                    else
+                        S.speak(line, 'ui', true)
+                    end
+                end
             end
             return
         end

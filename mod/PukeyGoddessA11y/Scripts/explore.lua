@@ -657,6 +657,7 @@ end
 local nav_target = nil
 local cycle_index = 0
 local last_game_target_path = ''
+local last_lock_ready_path = ''
 local last_lock_ready_ms = 0
 local last_guide_ms = 0
 local last_guide_dist = nil
@@ -1115,18 +1116,22 @@ function M.tick_fast()
     if p == nil then return nil end
     local now = U.clock_ms()
 
-    -- 1. 游戏准星锁定真源（Tier 3）
+    -- 1. 游戏准星锁定真源（Tier 3）：同一目标 2.5 秒内防准星抖动连报
     local cur = M.game_target()
     local cur_path = cur ~= nil and U.path_of(cur) or ''
     if cur_path ~= last_game_target_path then
         last_game_target_path = cur_path
         if cur ~= nil then
+            if cur_path == last_lock_ready_path and (now - last_lock_ready_ms) < 2500 then
+                return nil
+            end
             local name = describe_actor_label(cur, false)
             local act = action_text(cur)
             if act == '' then act = prompt_text() end
             local msg = act ~= '' and L.t('explore_locked_ready_act', name, act) or L.t('explore_locked_ready', name)
             S.speak(msg, 'ui')
             U.log('explore: lock_ready %s', msg)
+            last_lock_ready_path = cur_path
             last_lock_ready_ms = now
             -- 锁定到目标后顺便清空已达成的导航引导计时
             if nav_target == cur then last_guide_ms = now end

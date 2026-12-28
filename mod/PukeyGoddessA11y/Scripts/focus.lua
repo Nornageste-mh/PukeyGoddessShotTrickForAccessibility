@@ -318,13 +318,8 @@ local function current_only(w)
     if cur == nil then return nil end
     local texts = texts_under(w, false)
     local cur_text, cur_dir = label_for_component(w, cur, texts)
-    if cur_dir ~= nil then
-        if cur_text ~= nil and cur_text ~= '' and cur_text ~= cur_dir then
-            return L.t('current_pair', cur_dir, cur_text)
-        end
-        return L.t('current_dir', cur_dir)
-    end
     if cur_text ~= nil and cur_text ~= '' then return L.t('current_item', cur_text) end
+    if cur_dir ~= nil and cur_dir ~= '' then return L.t('current_dir', cur_dir) end
     return nil
 end
 
@@ -356,16 +351,14 @@ local function read_widget(w)
     if #pairs_spoken >= 2 then
         parts[#parts + 1] = table.concat(pairs_spoken, '，')
     elseif #items > 0 then
-        parts[#parts + 1] = table.concat(items, '，')
-    end
-    if cur_dir ~= nil then
-        if cur_text ~= nil and cur_text ~= '' and cur_text ~= dirs[cur_dir] then
-            parts[#parts + 1] = L.t('current_pair', cur_dir, cur_text)
-        else
-            parts[#parts + 1] = L.t('current_dir', cur_dir)
+        if not (#items == 1 and cur_text ~= nil and items[1] == cur_text) then
+            parts[#parts + 1] = table.concat(items, '，')
         end
-    elseif cur_text ~= nil and cur_text ~= '' then
+    end
+    if cur_text ~= nil and cur_text ~= '' then
         parts[#parts + 1] = L.t('current_item', cur_text)
+    elseif cur_dir ~= nil and cur_dir ~= '' then
+        parts[#parts + 1] = L.t('current_dir', cur_dir)
     end
     if #parts == 0 then return nil end
     return label .. '；' .. table.concat(parts, '；')
@@ -540,13 +533,15 @@ function M.note_choice(cur)
     end
 end
 
-local function track_choice_cur(line)
+local function track_choice_cur(w, line)
+    local cls = w ~= nil and (U.class_name(w) or '') or ''
     local opt_prefix = L.t('focus_choice')
-    local cur_mark = L.t('current_item', '')
-    if opt_prefix == '' or line:sub(1, #opt_prefix) ~= opt_prefix then return false end
-    if cur_mark == '' or line:find(cur_mark, 1, true) == nil then return false end
-    local pos = line:find(cur_mark, 1, true)
-    local cur = pos ~= nil and U.trim(line:sub(pos + #cur_mark)) or ''
+    local is_choice = (cls == 'WB_ChoiseSimple_C')
+        or (opt_prefix ~= '' and line ~= nil and line:sub(1, #opt_prefix) == opt_prefix)
+    if not is_choice then return false end
+    local cur = w ~= nil and current_only(w) or nil
+    if cur == nil or cur == '' then return false end
+    cur = U.trim(cur)
     if cur ~= '' then U.choice_current = cur end
     if cur ~= '' and cur ~= last_choice_cur and U.choice_visible then
         last_choice_cur = cur
@@ -575,7 +570,7 @@ function M.tick()
         local w0 = find_widget()
         if w0 ~= nil then
             local line0 = read_widget(w0)
-            if line0 ~= nil then track_choice_cur(line0) end
+            track_choice_cur(w0, line0)
         end
         return
     end
@@ -601,7 +596,8 @@ function M.tick()
     if brief ~= nil then
         if first_screen then
             M.last_class = cls_now
-            line = class_label(w) .. '；' .. brief
+            local lbl = class_label(w)
+            line = (lbl ~= '' and lbl ~= brief) and (lbl .. '；' .. brief) or brief
         else
             line = brief
         end
@@ -615,15 +611,14 @@ function M.tick()
     end
     -- 灵魂 BUFF 选择屏（WB_CommonDialogue_ForSearch_C）与 WB_Choise_C 同时打开时，
     -- 首帧由 screens.tick 自动念完整 BUFF 正文 + 选项，这里静默登记初始焦点，
-    -- 避免「选择；当前：左，不喝」把刚念出来的灵魂 BUFF 正文掐断；后续 A/D 切换照常播报。
+    -- 避免「选择；不喝」把刚念出来的灵魂 BUFF 正文掐断；后续 A/D 切换照常播报。
     if first_screen and cls_now == 'WB_Choise_C' and require('screens').search_dialogue_visible() then
         M.last_sig = brief or line
         return
     end
-    -- 「选项；A，B，？；当前：C」这种是选项列表的控件读法，顺序还是从当前项绕开
-    -- 的，真正该听的是 state 播报的「剧情选项：…」。这里只记账，不出声。
-    if track_choice_cur(line) then
-        M.last_sig = line
+    -- 「选项；A，B，？」这种是选项列表的控件读法，真正该听的是 state 播报的「剧情选项：…」。
+    if track_choice_cur(w, line) then
+        M.last_sig = brief or line
         return
     end
     last_choice_cur = ''
@@ -641,19 +636,19 @@ function M.tick()
         M.last_sig = brief or line
         return
     end
-    if line ~= M.last_sig then
-        -- 同一个控件在淡出/重建时会先念「…；当前：新游戏」再念一遍短的「…」：
-        -- 后者是前者的前缀，3 秒内不再重复。注意只挡这种缩短，不挡换项——
-        -- 用方向键在菜单里移动时同一控件会连续给出不同的「当前：X」，必须每次都读。
+    local sig = brief or line
+    if sig ~= M.last_sig then
+        -- 同一个控件在淡出/重建时会先念「标题；新游戏」再念一遍短的「新游戏」：
+        -- 后者是前者的前缀或后缀，3 秒内不再重复。
         local now_ms = U.clock_ms()
         local prev = M.last_spoken or ''
         if prev ~= '' and now_ms - (M.last_spoken_at or 0) < 3000
             and (prev:sub(1, #line) == line or prev:sub(-#line) == line) then
-            M.last_sig = line
+            M.last_sig = sig
             return
         end
         M.last_spoken, M.last_spoken_at = line, now_ms
-        M.last_sig = line
+        M.last_sig = sig
         -- 切屏首帧走排队（panel），同一屏内玩家手动移动焦点走立即打断（nav）
         require('speech').speak(line, first_screen and 'panel' or 'nav')
         U.log('focus: ' .. line)

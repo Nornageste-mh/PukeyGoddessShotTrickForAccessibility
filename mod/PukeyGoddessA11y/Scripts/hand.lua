@@ -68,18 +68,18 @@ local function lang_index()
     return 3
 end
 
--- 离线数据里还带着每个等级的卡面说明，取第一行（基础效果）当朗读文本。
--- 离线兜底：整段多行说明按「；」连接（不只是第一行——卡面常常第二行才是
--- 「※使用后立即进入选杯环节」这类关键提示）。
-local function offline(id)
+-- 离线兜底：按真实等级（1 基）取整段多行说明并按「；」连接。
+local function offline(id, rank)
     if type(id) ~= 'number' then return nil, nil, nil end
     local e = DATA.items and DATA.items[id]
     if e == nil then return nil, nil, nil end
     local i = lang_index()
+    local r = (type(rank) == 'number' and rank >= 1) and rank or 1
     local name = e.name and e.name[i]
     local need = e.need
     local eff = nil
-    local d = e.desc and e.desc[1] and e.desc[1][i]
+    local d_row = e.desc and (e.desc[r] or e.desc[1])
+    local d = d_row and d_row[i]
     if type(d) == 'string' then
         local one = d:gsub('\r', ''):gsub('\n+', '；')
         one = U.trim(one):gsub('；+', '；'):gsub('^；', ''):gsub('；$', '')
@@ -88,17 +88,55 @@ local function offline(id)
     return name, need, eff
 end
 
--- 实时效果：卡的数据资产（BCS_SkillItemDataAsset）里 SkillDataMap → RankDataMap
--- 的 SkillDescriptionMain 才是游戏真正显示的效果文本（图鉴模块已验证这条路径）。
--- rank 未知时按 1 级读；读不到再退回离线表。
-local function live_effect(a, id)
+-- 当前卡牌等级（1 基）：从 BCS_PlayerProgressSubsystem.SkillItemRanks[id] 读 0 基等级。
+local rank_cache, rank_cache_at = nil, 0
+local function rank_of(id)
+    if type(id) ~= 'number' then return 1 end
+    local now = U.clock_ms()
+    if rank_cache ~= nil and (now - rank_cache_at) < 2000 then
+        return rank_cache[id] or 1
+    end
+    local sub = U.safe(function() return FindFirstOf('BCS_PlayerProgressSubsystem') end, nil)
+    if not valid_obj(sub) then return 1 end
+    local map = prop(sub, 'SkillItemRanks')
+    if map == nil then return 1 end
+    local fresh = {}
+    U.safe(function()
+        map:ForEach(function(k, v)
+            local kv = U.safe(function() return k:get() end, nil)
+            local vv = U.safe(function() return v:get() end, nil)
+            if type(kv) == 'number' and type(vv) == 'number' then
+                fresh[kv] = vv + 1
+            end
+        end)
+    end)
+    rank_cache, rank_cache_at = fresh, now
+    return fresh[id] or 1
+end
+
+-- 实时效果：卡的数据资产（BCS_SkillItemDataAsset）里 SkillDataMap → RankDataMap[rank-1]
+-- 的 SkillDescriptionMain 才是游戏真正显示的效果文本（图鉴与详情页已验证这条路径）。
+local function live_effect(a, id, rank)
     if a == nil then return nil end
     local ok, T = pcall(require, 'tricklists')
     if not ok or T == nil or T.desc_of == nil then return nil end
     local text = nil
-    local ok2, v = pcall(T.desc_of, a, id, 1)
+    local ok2, v = pcall(T.desc_of, a, id, rank or 1)
     if ok2 and type(v) == 'string' and v ~= '' then text = v end
     return text
+end
+
+-- 按当前等级读取 RankRequiredAlcohol[rank]（1 基数组），读不到再退回 RequiredAlcohol。
+local function need_for_rank(a, rank)
+    if a == nil then return nil end
+    if type(rank) == 'number' and rank >= 1 then
+        local arr = prop(a, 'RankRequiredAlcohol')
+        if arr ~= nil then
+            local v = U.safe(function() return arr[rank] end, nil)
+            if type(v) == 'number' and v > 0 then return v end
+        end
+    end
+    return num(a, 'RequiredAlcohol')
 end
 
 -- 卡上的数据资产（属性名在不同类里是 SkillData / 'Skill Data'，都试一遍）
@@ -119,14 +157,17 @@ local function info_of(card)
     if a ~= nil then
         id = num(a, 'SkillItemID')
         name = ftext(prop(a, 'ItemName'))
-        need = num(a, 'RequiredAlcohol')
         special = flag(a, 'bIsSpecial')
     end
-    local off_name, off_need, off_eff = offline(id)
+    local rank = rank_of(id)
+    if a ~= nil then
+        need = need_for_rank(a, rank)
+    end
+    local off_name, off_need, off_eff = offline(id, rank)
     if name == nil then name = off_name end
     if need == nil then need = off_need end
-    local eff = live_effect(a, id) or off_eff
-    return { id = id, name = name, need = need, special = special == true, effect = eff, asset = a }
+    local eff = live_effect(a, id, rank) or off_eff
+    return { id = id, name = name, need = need, special = special == true, rank = rank, effect = eff, asset = a }
 end
 
 local function drunk_now()
@@ -140,6 +181,9 @@ end
 local function describe(card, idx, brief)
     local e = info_of(card)
     local name = e.name or L.t('hand_unknown_card')
+    if e.rank ~= nil and e.rank > 1 and not name:find('Lv', 1, true) then
+        name = string.format('%s Lv.%d', name, e.rank)
+    end
     local parts = { string.format('%d，%s', idx, name) }
     if e.need ~= nil and e.need > 0 then
         parts[#parts + 1] = L.t('need_alcohol', e.need)

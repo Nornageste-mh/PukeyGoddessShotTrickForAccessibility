@@ -14,9 +14,19 @@ local HOLD_GAP_MS = 320    -- 两次回调间隔小于这个值，认为是按�
 local HOLD_STEP_DEG = 6    -- 按住时每次回调转多少
 local HOLD_REPORT_DEG = 45 -- 按住时每累计多少度报一次
 
+local PITCH_STEP_DEG = 10
+local PITCH_HOLD_STEP_DEG = 4
+local PITCH_HOLD_REPORT_DEG = 20
+local PITCH_MIN_DEG = -60
+local PITCH_MAX_DEG = 60
+
 local last_at = 0
 local hold_total = 0
 local hold_reported = 0
+
+local pitch_last_at = 0
+local pitch_hold_total = 0
+local pitch_hold_reported = 0
 
 local function pc()
     local p = U.safe(function() return FindFirstOf('BP_PlayerController_MainGame_C') end, nil)
@@ -35,6 +45,113 @@ function M.yaw()
     local y = r ~= nil and U.safe(function() return r.Yaw end, nil) or nil
     if type(y) == 'number' then return y end
     return nil
+end
+
+local function normalize_pitch(raw)
+    if type(raw) ~= 'number' then return nil end
+    local p = raw % 360
+    if p > 180 then p = p - 360 end
+    return p
+end
+
+function M.pitch()
+    local p = pc()
+    if p == nil then return nil end
+    local r = U.call(p, 'GetControlRotation')
+    local raw = r ~= nil and U.safe(function() return r.Pitch end, nil) or nil
+    return normalize_pitch(raw)
+end
+
+local function set_pitch(new_pitch)
+    local p = pc()
+    if p == nil then return false, nil end
+    local r = U.call(p, 'GetControlRotation')
+    if r == nil then return false, nil end
+    local yaw = U.safe(function() return r.Yaw end, 0) or 0
+    local clamped = new_pitch
+    if clamped > PITCH_MAX_DEG then clamped = PITCH_MAX_DEG
+    elseif clamped < PITCH_MIN_DEG then clamped = PITCH_MIN_DEG end
+    local ok = pcall(function()
+        p:SetControlRotation({ Roll = 0, Yaw = yaw, Pitch = clamped, pitch = clamped })
+    end)
+    return ok, clamped
+end
+
+local function pitch_label(deg)
+    local d = math.floor(deg + 0.5)
+    if d == 0 then return L.t('look_level') end
+    if d > 0 then return L.t('look_pitch', d) end
+    return L.t('look_pitch_down', -d)
+end
+
+local function pitch_target_suffix()
+    local ex = require('explore')
+    if ex.game_target == nil then return '' end
+    local cur = ex.game_target()
+    if cur == nil then return '' end
+    local status = ex.status and ex.status() or nil
+    if type(status) == 'string' and status ~= '' then
+        local locked = status:match('([^；]*已对准[^；]*)') or status:match('([^；]*Aimed at[^；]*)') or status:match('([^；]*照準[^；]*)')
+        if locked ~= nil and locked ~= '' then return '；' .. locked end
+    end
+    return ''
+end
+
+-- dir: +1 抬头，-1 低头；通过玩家控制器原生 SetControlRotation 调整俯仰角（不模拟鼠标、不受 Y 轴反转影响）。
+function M.pitch_step(dir)
+    if not M.available() then return nil end
+    local cur = M.pitch()
+    if cur == nil then return nil end
+    local now = U.now_ms()
+    local gap = now - pitch_last_at
+    pitch_last_at = now
+
+    local step = (gap <= HOLD_GAP_MS) and PITCH_HOLD_STEP_DEG or PITCH_STEP_DEG
+    local target = cur + step * dir
+    local hit_limit = (dir > 0 and cur >= PITCH_MAX_DEG - 0.5) or (dir < 0 and cur <= PITCH_MIN_DEG + 0.5)
+    if hit_limit then
+        local msg = L.t(dir > 0 and 'look_limit_up' or 'look_limit_down')
+        S.speak(msg, 'ui')
+        U.log('turn: pitch %s', msg)
+        return msg
+    end
+    local ok, after = set_pitch(target)
+    if not ok or after == nil then return nil end
+
+    if gap <= HOLD_GAP_MS then
+        pitch_hold_total = pitch_hold_total + step
+        if pitch_hold_total - pitch_hold_reported >= PITCH_HOLD_REPORT_DEG then
+            pitch_hold_reported = math.floor(pitch_hold_total / PITCH_HOLD_REPORT_DEG) * PITCH_HOLD_REPORT_DEG
+            local msg = pitch_label(after) .. pitch_target_suffix()
+            S.speak(msg, 'ui')
+            U.log('turn: pitch %s', msg)
+        end
+        return after
+    end
+
+    pitch_hold_total, pitch_hold_reported = step, 0
+    local msg = pitch_label(after) .. pitch_target_suffix()
+    S.speak(msg, 'ui')
+    U.log('turn: pitch %s', msg)
+    return msg
+end
+
+function M.look_up()
+    return M.pitch_step(1)
+end
+
+function M.look_down()
+    return M.pitch_step(-1)
+end
+
+function M.look_reset()
+    if not M.available() then return nil end
+    local ok = set_pitch(0)
+    if not ok then return nil end
+    local msg = L.t('look_level') .. pitch_target_suffix()
+    S.speak(msg, 'ui')
+    U.log('turn: pitch reset -> %s', msg)
+    return msg
 end
 
 local function add_yaw(units)

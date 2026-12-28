@@ -22,6 +22,7 @@ local Prep = require('prep')
 local Trick = require('trick')
 local Bridge = require('bridge')
 local Diag = require('diag')
+local Cutscene = require('cutscene')
 
 local mod_dir
 do
@@ -93,7 +94,8 @@ end
 
 local KEY_DEFAULTS = {
     ui = 'I', reread = 'R', board = 'U', scan = 'P', focus = 'H',
-    left = 'J', right = 'L', ahead = 'K', near = 'N', announce = 'M', hand = 'Y',
+    left = 'J', right = 'L', look_up = 'PAGE_UP', look_down = 'PAGE_DOWN', look_reset = 'HOME',
+    ahead = 'K', near = 'N', announce = 'M', hand = 'Y',
     face = 'F', interact = 'T', select = 'B', next = 'V', accept = 'B', reroll = 'V',
     glass1 = 'Z', glass2 = 'X', glass3 = 'C', diag = 'G',
     discard5 = 'Q', discard6 = 'W', discard7 = 'E', modal_cancel = 'BACKSPACE',
@@ -115,6 +117,7 @@ local KEY_LABEL_KEYS = {
     BACKSPACE = 'key_backspace', ENTER = 'key_enter', SPACE = 'key_space',
     OEM_COMMA = 'key_comma', COMMA = 'key_comma',
     OEM_PERIOD = 'key_period', PERIOD = 'key_period',
+    PAGE_UP = 'key_page_up', PAGE_DOWN = 'key_page_down', HOME = 'key_home',
 }
 
 local function key_name(name)
@@ -169,6 +172,10 @@ end)
 -- J / L：键盘转身（AddYawInput，不是模拟鼠标）。短按 15°，按住连续。
 bind_game(key_of('left'), key_name('left'), function() Turn.left() end)
 bind_game(key_of('right'), key_name('right'), function() Turn.right() end)
+-- PageUp / PageDown / Home：3D 视角上下俯仰与回平（SetControlRotation，不模拟鼠标）。
+bind_game(key_of('look_up'), key_name('look_up'), function() Turn.look_up() end)
+bind_game(key_of('look_down'), key_name('look_down'), function() Turn.look_down() end)
+bind_game(key_of('look_reset'), key_name('look_reset'), function() Turn.look_reset() end)
 
 -- K：正前方是什么
 bind_game(key_of('ahead'), key_name('ahead'), function() Turn.ahead() end)
@@ -363,6 +370,7 @@ bind(Key.F8, 'F8', function()
             key_name('accept'), key_name('modal_cancel'))
         .. L.t('help_diag', key_name('diag'))
         .. L.t('help_cancel', key_name('modal_cancel'))
+        .. L.t('help_pitch', key_name('look_up'), key_name('look_down'), key_name('look_reset'))
         .. L.t('help_credits', key_name('credits_prev'), key_name('credits_next')))
 end)
 bind(key_of('diag'), key_name('diag'), function()
@@ -421,6 +429,8 @@ local function tick()
         if CFG.trick_tick ~= false then Tricklists.tick() end
         -- 游戏菜单：按钮焦点或数值变化时播报。
         if CFG.menu_tick ~= false then Menu.tick() end
+        -- 场景动画/过场影片/漫画分镜影像口述（仅在资产变化时排队播报，不抢对白）。
+        if CFG.audio_description ~= false then Cutscene.tick() end
         -- 难度选择：焦点落到卡片上就会改难度，换卡/换到按钮都补一句。
         if CFG.screens_tick ~= false then require('screens').tick() end
         -- 对决准备：魔女亮出本回合的酒诡/规则卡时读一次。
@@ -464,12 +474,15 @@ local function fast_tick()
         Dialogue.tick()
         -- 交互提示（靠近可交互物时的原生提示句）
         Dialogue.tick_approach()
-        -- 手牌/技能卡焦点：快循环读卡（120ms，避免快速换卡漏读）
-        Focus.tick_fast()
-        -- 3D 探索快循环：游戏准星锁定播报、低延迟撞墙/障碍感知、锁定目标行进引导
-        if CFG.explore_tick ~= false then Explore.tick_fast() end
-        -- 查看手牌面板：面板内换卡也走快循环，否则 300ms 主循环会漏掉快速翻动
-        Hand.panel_tick()
+        -- 弹窗盖住界面时跳过手牌与探索快循环，避免后台无效扫描与串话。
+        if not modal_visible() then
+            -- 手牌/技能卡焦点：快循环读卡（隔拍约 240ms，避免快速换卡漏读）
+            Focus.tick_fast()
+            -- 3D 探索快循环：游戏准星锁定播报、低延迟撞墙/障碍感知、锁定目标行进引导
+            if CFG.explore_tick ~= false then Explore.tick_fast() end
+            -- 查看手牌面板：面板内换卡也走快循环
+            Hand.panel_tick()
+        end
     end)
     if not ok then U.log('fast tick error: %s', tostring(err)) end
     ExecuteWithDelay(CFG.dialogue_interval_ms or 120, fast_tick)

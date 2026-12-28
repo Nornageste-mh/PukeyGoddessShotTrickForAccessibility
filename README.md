@@ -260,6 +260,7 @@ pwsh -File tools\package.ps1 -Version 0.0.0.9-alpha -BridgeDir dist\bridge-sc
 | `Enter` / `Space` | 推进剧情、确认、选项（游戏原生）。**酒瓶阶段回车 = 更改**（扣金币重抽）；**技能卡阶段回车 = 直接用当前卡**；规则牌接受动画期间不要连按 | 游戏 |
 | `Esc` | 游戏菜单（游戏原生） | 游戏 |
 | `J` / `L` | 左转 / 右转 15° 步进（`AddYawInput`），按住连续转，每 45° 报一次角度 | 补丁 |
+| `PageUp` / `PageDown` / `Home` | 3D 视角抬头 / 低头（10° 步进，按住连续）/ 视角回平（0°） | 补丁 |
 | `K` | 正前方最近的可交互物（35° 锥形内，含距离、名称、动作） | 补丁 |
 | `P` | 扫描周围可交互物（12 米内最近 6 个，按距离排序） | 补丁 |
 | `F` / `T` | 注视循环（5 米内最多 8 个）/ 与注视对象交互（没反应会说明并静音它 10 分钟） | 补丁 |
@@ -389,7 +390,7 @@ SHA-256，Release 说明里给出 zip 的 SHA-256。
 ### 目录结构
 
 ```
-mod/PukeyGoddessA11y/Scripts/  28 个 Lua 脚本（state/main/focus/hand/prep/trick/…）
+mod/PukeyGoddessA11y/Scripts/  29 个 Lua 脚本（state/main/focus/hand/prep/trick/cutscene/…）
 mod/package/                发布包内文档（安装说明.md、常见问题.md）
 bridge/                     发布包里的语音桥（SpeechBridge.exe + nvdaControllerClient.dll；不入 git 仓库）
 docs/交互形态判定.md         本作判定：B 为主、局部 C + 逐界面清点 + 遗留缺陷清单

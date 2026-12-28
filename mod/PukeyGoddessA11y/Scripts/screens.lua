@@ -621,17 +621,30 @@ end
 function M.comic()
     local w = live_widget('WB_ComicEvent_C')
     if w == nil then return nil end
+    local ad = nil
+    pcall(function() ad = require('cutscene').describe_widget(w) end)
     local body = M.dialogue_text()
-    if body ~= nil then return L.t('comic_page', body) end
+    if body ~= nil then
+        if ad ~= nil and ad ~= '' then return ad .. '；' .. L.t('comic_page', body) end
+        return L.t('comic_page', body)
+    end
     local texts = comic_texts(w)
-    if #texts > 0 then return L.t('comic_page', table.concat(texts, '，')) end
+    if #texts > 0 then
+        local txt = L.t('comic_page', table.concat(texts, '，'))
+        if ad ~= nil and ad ~= '' then return ad .. '；' .. txt end
+        return txt
+    end
+    if ad ~= nil and ad ~= '' then return ad end
     return L.t('image_page')
 end
 
--- 纯图片页（显示图片命令）：明确告诉用户这里没有文字，别让人以为模组坏了。
+-- 纯图片页（显示图片命令）：优先播报已核实的影像口述，无口述时明确提示为纯图片页。
 function M.image_page()
     local w = live_widget('WB_ShowImageCommand_C')
     if w == nil then return nil end
+    local ad = nil
+    pcall(function() ad = require('cutscene').describe_widget(w) end)
+    if ad ~= nil and ad ~= '' then return ad end
     return L.t('image_page')
 end
 
