@@ -6,10 +6,9 @@
 界面与 3D 探索用键盘操作，激活时直接调游戏自己的动作入口（按钮的绑定事件、`BP_Glass_C:Select(player)`、
 `BCS_InteractObject.StartFocus/Interacted`、`AddYawInput`），**不模拟键鼠**，没有模式键。
 
-- 当前版本：**0.0.0.9-alpha**（见 `CHANGELOG.md`；0.0.0.9 优化用户体验，修正已知错误：
-  重构 3D 探索交互过滤与障碍预警、补全灵魂 BUFF/技能解锁/中期升级结算等正文自动朗读、
-  升级语音桥支持四级优先级原生排队并修复对局按钮导航与菜单回声。
-  更早的 0.0.0.8–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
+- 当前版本：**0.0.0.10-alpha**（见 `CHANGELOG.md`；0.0.0.10 导航去啰唆与防穿透、新增 3D 视角上下俯仰与回平、
+  手牌改读真实当前等级效果、新增场景动画与漫画分镜影像口述 `cutscene.lua`。
+  更早的 0.0.0.9–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
 
 > ## 🎮 关于本作
 >
@@ -181,8 +180,8 @@
 **发布包不含安装脚本**，不需要运行任何程序或脚本。模组**不改游戏本体、不改存档**，
 只在 `ue4ss\Mods\` 下新增自己的目录，并在 `mods.txt` 里启用一行。
 
-发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.9-alpha 约 33 MB），解压后是一个
-`PukeyGoddessA11y\` 文件夹：`Scripts\`（28 个 Lua 脚本）、语音桥 `bridge\SpeechBridge.exe`（自包含，约 73 MB）与
+发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.10-alpha 约 33 MB），解压后是一个
+`PukeyGoddessA11y\` 文件夹：`Scripts\`（29 个 Lua 脚本）、语音桥 `bridge\SpeechBridge.exe`（自包含，约 73 MB）与
 `bridge\nvdaControllerClient.dll`（NV Access 官方 x64 版）、`README` / `安装说明` / `常见问题`、
 `docs\` 下四份公开文档（设计说明 / 交互形态判定 / 测试问卷 / RESTORE）、`LICENSE` / `NOTICE` 与 `licenses\` 第三方许可证、
 `VERSION`、`SHA256SUMS.txt`。**包里不含任何游戏文件。**
@@ -233,7 +232,7 @@ pwsh -File tools\speech-bridge\build.ps1
 # 3) NVDA 支持：把 NV Access 的 nvdaControllerClient.dll（x64）放到 tools\speech-bridge\ 或 dist\bridge-sc\
 #    没有它也能跑，会自动回退 SAPI
 # 4) 组装发布包（产出 dist\PukeyGoddessA11y\ 与 dist\PukeyGoddessA11y-v<版本>.zip）
-pwsh -File tools\package.ps1 -Version 0.0.0.9-alpha -BridgeDir dist\bridge-sc
+pwsh -File tools\package.ps1 -Version 0.0.0.10-alpha -BridgeDir dist\bridge-sc
 ```
 
 把 `dist\PukeyGoddessA11y\` 当成解压后的 `PukeyGoddessA11y\` 文件夹，按上面的步骤 2–5 手动复制与启用即可

@@ -58,7 +58,8 @@ function M.pitch()
     local p = pc()
     if p == nil then return nil end
     local r = U.call(p, 'GetControlRotation')
-    local raw = r ~= nil and U.safe(function() return r.Pitch end, nil) or nil
+    -- UE4SS 4.0.0 (UE5.8) 的 FRotator 表里 Pitch 字段实测是小写 r.pitch（Yaw/Roll 为大写）。
+    local raw = r ~= nil and U.safe(function() return r.pitch or r.Pitch end, nil) or nil
     return normalize_pitch(raw)
 end
 
