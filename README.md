@@ -6,9 +6,8 @@
 界面与 3D 探索用键盘操作，激活时直接调游戏自己的动作入口（按钮的绑定事件、`BP_Glass_C:Select(player)`、
 `BCS_InteractObject.StartFocus/Interacted`、`AddYawInput`），**不模拟键鼠**，没有模式键。
 
-- 当前版本：**0.0.0.12-alpha**（见 `CHANGELOG.md`；0.0.0.12 大幅削减 `FindAllOf` 扫描消除卡顿、
-  增强 3D 撞墙音效与斜向蹭墙触发、新增菜单 1D 上下线性导航 + 左右方向键调进度条/选项 `linear_nav.lua`。
-  更早的 0.0.0.11–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
+- 当前版本：**0.0.0.13-alpha**（见 `CHANGELOG.md`；0.0.0.13 热修 0.0.0.12 菜单按方向键原生闪退，全热键回调切回游戏主线程并改用 `NavButton:SetKeyboardFocus()` 同步 `CurrentComponent`。
+  更早的 0.0.0.12–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
 
 > ## 🎮 关于本作
 >

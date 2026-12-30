@@ -1,7 +1,7 @@
--- 菜单 1D 线性光标导航与进度条/选项调节（遵循 UINavigation 原生接口实测结果）：
+-- 菜单 1D 线性光标导航与进度条/选项调节（游戏线程安全版）：
 --   * 上/下方向键（UP_ARROW / DOWN_ARROW）：在当前 UINavWidget 的所有可导航控件间 1D 线性移动，
---     不依赖屏幕 2D 坐标；通过 UINavPCComponent:NotifyNavigatedTo(comp) + NavButton:SetKeyboardFocus()
---     真正切换游戏原生焦点，Enter 依然走游戏原生确认链；
+--     不依赖屏幕 2D 坐标；全部 UObject/Slate 调用严格在 ExecuteInGameThread 内执行，
+--     仅使用安全核实的 NavButton:SetKeyboardFocus()（绝不调用会原生崩溃的 NotifyNavigatedTo）；
 --   * 左/右方向键（LEFT_ARROW / RIGHT_ARROW）：对当前聚焦的横向控件（UINavHorizontalComponent：
 --     音量进度条、画质/分辨率/语言等选项行）调用原生 NavigateLeft() / NavigateRight() 并立即报新值；
 --   * 在菜单线性导航激活期间，调用 UINavPCComponent:SetAllowDirectionalInput(false) 挂起游戏自身的
@@ -12,7 +12,6 @@ local U = require('util')
 local S = require('speech')
 local Focus = require('focus')
 
--- 这些界面有各自独立的导航/交互逻辑，线性导航自动让位并恢复游戏原生方向输入
 local SKIP_CLASSES = {
     WB_ChoiseSimple_C = true,
     WB_MainGame_BeforeStart_V2_C = true,
@@ -69,7 +68,6 @@ local function label_of(c)
     return nil
 end
 
--- 收集当前 UINavWidget 下所有可导航组件（线性列表，按稳定路径顺序）
 local function collect_components(w)
     if not alive(w) then return {} end
     local pre = U.path_of(w) .. '.'
@@ -89,21 +87,16 @@ local function collect_components(w)
     return out
 end
 
--- 通过游戏原生 UINavPCComponent:NotifyNavigatedTo + Slate 键盘焦点切换当前选中控件
-local function focus_component(w, comp)
-    if not alive(w) or not alive(comp) then return false end
-    local pc = Focus.nav_pc and Focus.nav_pc() or nil
-    local ok_nav = false
-    if alive(pc) then
-        ok_nav = pcall(function() pc:NotifyNavigatedTo(comp) end)
-    end
+-- 仅在游戏线程安全设置 Slate 键盘焦点（NavButton:SetKeyboardFocus -> UINavigation 自动同步 CurrentComponent）
+local function focus_component(comp)
+    if not alive(comp) then return false end
     local btn = U.safe(function() return comp.NavButton end, nil)
     if alive(btn) then
-        pcall(function() btn:SetKeyboardFocus() end)
-    else
-        pcall(function() comp:SetKeyboardFocus() end)
+        local ok = pcall(function() btn:SetKeyboardFocus() end)
+        if ok then return true end
     end
-    return ok_nav or alive(btn)
+    local ok2 = pcall(function() comp:SetKeyboardFocus() end)
+    return ok2 == true
 end
 
 function M.active()
@@ -117,7 +110,6 @@ function M.active()
     return true
 end
 
--- 由 main.lua 主循环调用：成对挂起/恢复游戏原生 2D 方向导航，保证退出菜单绝不残留禁用状态。
 function M.sync_gate()
     if M.active() then
         set_directional_allowed(false)
@@ -126,7 +118,7 @@ function M.sync_gate()
     end
 end
 
--- 上/下方向键：1D 线性焦点移动（dir = -1 上一项，+1 下一项）
+-- 上/下方向键：1D 线性焦点移动（由 main.lua 在游戏线程调用）
 function M.step(dir)
     if not M.active() then
         set_directional_allowed(true)
@@ -166,7 +158,7 @@ function M.step(dir)
     end
 
     local target = list[next_idx]
-    if focus_component(w, target.obj) then
+    if focus_component(target.obj) then
         S.sfx('tick')
         S.speak(target.label, 'nav', true)
         Focus.sync_spoken(target.label)
@@ -176,7 +168,7 @@ function M.step(dir)
     return false
 end
 
--- 左/右方向键：调整当前聚焦的横向控件（音量进度条 / 设置选项行），调用原生 NavigateLeft / NavigateRight
+-- 左/右方向键：调整当前聚焦的横向控件（音量进度条 / 设置选项行）
 function M.adjust(dir)
     if not M.active() then return false end
     local w = Focus.active_widget()
@@ -185,10 +177,11 @@ function M.adjust(dir)
     if not alive(cur) then return false end
 
     local fn_name = (dir < 0) and 'NavigateLeft' or 'NavigateRight'
+    local has_fn = U.safe(function() return type(cur[fn_name]) == 'function' end, false)
+    if not has_fn then return false end
     local ok = pcall(function() cur[fn_name](cur) end)
     if not ok then return false end
 
-    -- 等待游戏原生控件刷新显示值（35ms），只朗读更新后的当前项与新值
     ExecuteWithDelay(35, function()
         if not alive(cur) then return end
         local updated = label_of(cur)

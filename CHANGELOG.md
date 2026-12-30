@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.0.0.13-alpha | 2026-12-30 | 热修 `0.0.0.12-alpha` 标题/菜单按方向键闪退：`main.lua` 所有 `RegisterKeyBind` 热键回调统一封装至 `ExecuteInGameThread` 主线程执行；`linear_nav.lua` 移除会触发原生访问冲突的 `NotifyNavigatedTo(comp)`，改用 `NavButton:SetKeyboardFocus()` 并在左右调节前校验函数类型（实机验证 `WB_Title_C` 线性切换 `CurrentComponent` 零崩溃） |
 | 0.0.0.12-alpha | 2026-12-30 | 性能优化（缓存 `UINavPCComponent`/`BP_Player_Search_C`、移除探索快循环 `TextBlock` 全量扫描、按场景门控主/快循环，削减约 80%–90% `FindAllOf` 开销）；大幅增强 3D 撞墙音效音量与谐波、支持首拍与斜向蹭墙触发；新增菜单 1D 线性导航模块 `linear_nav.lua`（`SetAllowDirectionalInput(false)` 挂起游戏 2D 坐标导航，上下方向键 1D 线性移动，左右方向键调进度条/选项，原生 `Enter` 确认） |
 | 0.0.0.11-alpha | 2026-12-30 | 语音层升级至 Tolk 3.0.0（原生支持 NVDA / 争渡 ZDSR / 保益 BOY / JAWS / OneCore / SAPI，轮询压至 5ms）；内置立体声 PCM 音效引擎（撞墙闷响、方向性近障轻响、`[`/`]` 线性目标浏览 + `\` 实时立体声音频信标）；接入 `UINavigation` 事件 Hook（`OnNavigate`/`SetActiveWidget`）实现毫秒级焦点响应；3D 探索热键全部按场景作用域隔离 |
 | 0.0.0.10-alpha | 2026-12-29 | 控件与场景导航去啰唆（去「当前：/当前选中：/手牌：」冗余前缀、修状态确认复读、精简 3D 探索进场与 `lock_ready` 冷却去重、修弹窗穿透与 `prep` 边缘提示连刷）；新增 3D 视角上下俯仰与回平（`PageUp`/`PageDown`/`Home`，原生 `SetControlRotation`）；手牌改读真实当前等级效果（`SkillItemRanks`）；新增场景动画/过场影片/漫画分镜影像口述模块（`cutscene.lua`，33 项脚本核实条目，P2 排队不抢对白） |
@@ -25,6 +26,14 @@
 | 0.0.0.5-alpha | 2026-12-14 | 制作人员分页朗读（`DT_StaffRoll` 1126 行，每页 8 行）；菜单灵魂说明不刷屏；`F8` 帮助补翻页键 |
 | 0.0.0.4-alpha | 2026-12-14 | 技能卡阶段、弃牌阶段；梵诡规则正文（离线 `famrule.lua`）；弹窗 `F9`/`Backspace`；界面导航；BAD END 结算；选杯改 `Select(pawn)` 修掉 0 度通关；图鉴/卡牌详情；简中 / 英 / 日提示（`zh-hant` 复用简中） |
 | 0.0.0.1–0.0.0.3 | 2026-12-13 前后 | 内部迭代：标题/难度/3D 探索/剧情对话/选项/桌面 HUD/酒瓶/选杯/结算等基础能力；未单独发布 |
+
+---
+
+## 0.0.0.13-alpha — 热修菜单线性导航原生闪退与热键线程安全（2026-12-30）
+
+- **全热键切回主线程（`main.lua`）**：UE4SS `RegisterKeyBind` 回调执行在输入工作线程，直接访问 UObject/Slate 会导致原生崩溃。所有热键回调现统一包裹在 `ExecuteInGameThread` 中执行。
+- **修复 `linear_nav.lua` 原生闪退**：移除向 `UINavPCComponent:NotifyNavigatedTo` 误传 `UINavComponent` 导致的原生访问冲突，改为在游戏主线程调用 `comp.NavButton:SetKeyboardFocus()`（回退 `comp:SetKeyboardFocus()`），并在 `adjust()` 调用 `NavigateLeft`/`NavigateRight` 前做函数类型校验。
+- **实机验证**：在标题画面（`WB_Title_C`）实机连续执行上下线性导航与左右调节调用，确认 `w.CurrentComponent` 随焦点同步更新（`新游戏` ↔ `继续游戏` ↔ `设置` ↔ `退出游戏` ↔ `Discord`）且全程零崩溃。
 
 ---
 

@@ -59,9 +59,17 @@ end
 local function bind(key, name, fn)
     local ok, err = pcall(function()
         RegisterKeyBind(key, function()
-            U.log('key: %s', name)
-            local ok2, err2 = pcall(fn)
-            if not ok2 then U.log('key %s error: %s', name, tostring(err2)) end
+            local function run()
+                U.log('key: %s', name)
+                local ok2, err2 = pcall(fn)
+                if not ok2 then U.log('key %s error: %s', name, tostring(err2)) end
+            end
+            -- UE4SS RegisterKeyBind 回调运行在非游戏线程；转发到游戏线程再访问 UObject/Slate，防止原生崩溃。
+            if type(ExecuteInGameThread) == 'function' then
+                ExecuteInGameThread(run)
+            else
+                run()
+            end
         end)
     end)
     if not ok then U.log('bind %s failed: %s', name, tostring(err)) end
