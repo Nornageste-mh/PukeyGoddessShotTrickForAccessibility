@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.0.0.15-alpha | 2026-12-30 | 全量实机测试修复暂停菜单回归：实机测出 `WB_GameMenu_C`（暂停菜单）不响应 `SetKeyboardFocus` / `SetUserFocus` 会导致前 4 次按 `↓` 全部弹回；将 `linear_nav.lua` 白名单严格收窄为经实机 100% 验证的 `WB_Title_C` 与 `WB_Setting_C`（暂停菜单与其余全部界面恢复原生方向导航）；完成启动/Tolk/Hook、标题 8 项、设置全 3 页签（常规 14 项 / 声音 7 项含总音量滑条 / 语言 18 项）、3D 探索（浏览/信标/锁敌/俯仰/扫描/音效）、暂停菜单及局内交互（`WB_Choise_C`）全量实机测试 |
 | 0.0.0.14-alpha | 2026-12-30 | 修复菜单 1D 线性导航全部实机回归：`linear_nav.lua` 改为严格白名单 `ALLOW_CLASSES`（绝不再封死灵魂选择 `WB_CommonDialogue_ForSearch_C` / 选酒 `WB_Choise_C` / 酒诡解锁 `WB_TrickList_C` 等局内界面的 `W/A/S/D`）；新增 `WidgetSwitcher` 活动页签校验（设置页不再混入非当前页签控件、不再卡死在 `键盘，QWERTY` ↔ `English`）；新增内嵌 `USlider` 左右方向键步进调节（实机验证 `镜头灵敏度 50 → 60 → 50`）；`focus.lua` 增 220ms 抑制窗消除回读旧项；核对 `Tolk.dll` SHA-256 与 `boz700908/tolk` 最新 `release-build`（`add14ac`）完全一致 |
 | 0.0.0.13-alpha | 2026-12-30 | 热修 `0.0.0.12-alpha` 标题/菜单按方向键闪退：`main.lua` 所有 `RegisterKeyBind` 热键回调统一封装至 `ExecuteInGameThread` 主线程执行；`linear_nav.lua` 移除会触发原生访问冲突的 `NotifyNavigatedTo(comp)`，改用 `NavButton:SetKeyboardFocus()` 并在左右调节前校验函数类型（实机验证 `WB_Title_C` 线性切换 `CurrentComponent` 零崩溃） |
 | 0.0.0.12-alpha | 2026-12-30 | 性能优化（缓存 `UINavPCComponent`/`BP_Player_Search_C`、移除探索快循环 `TextBlock` 全量扫描、按场景门控主/快循环，削减约 80%–90% `FindAllOf` 开销）；大幅增强 3D 撞墙音效音量与谐波、支持首拍与斜向蹭墙触发；新增菜单 1D 线性导航模块 `linear_nav.lua`（`SetAllowDirectionalInput(false)` 挂起游戏 2D 坐标导航，上下方向键 1D 线性移动，左右方向键调进度条/选项，原生 `Enter` 确认） |
@@ -27,6 +28,13 @@
 | 0.0.0.5-alpha | 2026-12-14 | 制作人员分页朗读（`DT_StaffRoll` 1126 行，每页 8 行）；菜单灵魂说明不刷屏；`F8` 帮助补翻页键 |
 | 0.0.0.4-alpha | 2026-12-14 | 技能卡阶段、弃牌阶段；梵诡规则正文（离线 `famrule.lua`）；弹窗 `F9`/`Backspace`；界面导航；BAD END 结算；选杯改 `Select(pawn)` 修掉 0 度通关；图鉴/卡牌详情；简中 / 英 / 日提示（`zh-hant` 复用简中） |
 | 0.0.0.1–0.0.0.3 | 2026-12-13 前后 | 内部迭代：标题/难度/3D 探索/剧情对话/选项/桌面 HUD/酒瓶/选杯/结算等基础能力；未单独发布 |
+
+---
+
+## 0.0.0.15-alpha — 全量实机测试修复暂停菜单回归（2026-12-30）
+
+- **修复暂停菜单（`WB_GameMenu_C`）导航弹回回归（`linear_nav.lua`）**：全量实机测试测出 `WB_GameMenu_C` 不响应 `NavButton:SetKeyboardFocus()` / `SetUserFocus()`，挂起方向输入会导致前 4 次按 `↓` 全部弹回。现将 `ALLOW_CLASSES` 严格收窄为仅经实机 100% 验证的 `WB_Title_C`（标题画面）与 `WB_Setting_C`（设置页），暂停菜单与其余所有界面全部保持游戏原生方向导航，零锁死、零弹回。
+- **全量实机测试覆盖**：语音桥（`backend=tolk:NVDA tolk=True`）与 `UINavigation` Hook 注册；标题画面 `1/8–8/8`；设置页全部 3 个页签（常规 `1/14–14/14` + `镜头灵敏度 50→60→50`、声音 `1/7–7/7` + `总音量 100→95→100`、语言 `1/18–18/18`）；3D 探索（`[`/`]` 目标浏览、`\` 音频信标、`F` 锁定、`PageUp`/`PageDown`/`Home` 俯仰 `17.2→27.2→23.2→0.0°`、扫描与撞墙/近障音效）；局内手牌真实等级（`查验 Lv.2`）与对象交互（`WB_Choise_C` 确认 `ln_active=false`）。
 
 ---
 

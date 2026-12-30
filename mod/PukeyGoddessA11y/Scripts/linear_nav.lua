@@ -13,15 +13,11 @@ local U = require('util')
 local S = require('speech')
 local Focus = require('focus')
 
--- 严格白名单：只有明确属于常规菜单的 UINavWidget 才启用 1D 线性导航并挂起 2D 方向输入
+-- 严格白名单：仅对经实机验证 NavButton:SetKeyboardFocus() 100% 同步 CurrentComponent 且需要 1D 线性/滑条接管的菜单启用
+-- （实机测试证实 WB_GameMenu_C 暂停菜单不响应 SetKeyboardFocus，保持原生 1D 垂直导航即可，绝不挂起其方向输入）
 local ALLOW_CLASSES = {
     WB_Title_C = true,
-    WB_GameMenu_C = true,
     WB_Setting_C = true,
-    WB_Setting_Confirm_C = true,
-    WB_DifficultySelect_C = true,
-    WB_LanguageSelect_C = true,
-    WB_GameOver_C = true,
 }
 
 local directional_suspended = false
