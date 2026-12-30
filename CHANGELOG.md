@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.0.0.12-alpha | 2026-12-30 | 性能优化（缓存 `UINavPCComponent`/`BP_Player_Search_C`、移除探索快循环 `TextBlock` 全量扫描、按场景门控主/快循环，削减约 80%–90% `FindAllOf` 开销）；大幅增强 3D 撞墙音效音量与谐波、支持首拍与斜向蹭墙触发；新增菜单 1D 线性导航模块 `linear_nav.lua`（`SetAllowDirectionalInput(false)` 挂起游戏 2D 坐标导航，上下方向键 1D 线性移动，左右方向键调进度条/选项，原生 `Enter` 确认） |
 | 0.0.0.11-alpha | 2026-12-30 | 语音层升级至 Tolk 3.0.0（原生支持 NVDA / 争渡 ZDSR / 保益 BOY / JAWS / OneCore / SAPI，轮询压至 5ms）；内置立体声 PCM 音效引擎（撞墙闷响、方向性近障轻响、`[`/`]` 线性目标浏览 + `\` 实时立体声音频信标）；接入 `UINavigation` 事件 Hook（`OnNavigate`/`SetActiveWidget`）实现毫秒级焦点响应；3D 探索热键全部按场景作用域隔离 |
 | 0.0.0.10-alpha | 2026-12-29 | 控件与场景导航去啰唆（去「当前：/当前选中：/手牌：」冗余前缀、修状态确认复读、精简 3D 探索进场与 `lock_ready` 冷却去重、修弹窗穿透与 `prep` 边缘提示连刷）；新增 3D 视角上下俯仰与回平（`PageUp`/`PageDown`/`Home`，原生 `SetControlRotation`）；手牌改读真实当前等级效果（`SkillItemRanks`）；新增场景动画/过场影片/漫画分镜影像口述模块（`cutscene.lua`，33 项脚本核实条目，P2 排队不抢对白） |
 | 0.0.0.9-alpha | 2026-12-18 | 3D 探索盲玩重构（真实碰撞过滤/分房间/双高度射线避障/准星转向提示）；核心正文自动朗读（灵魂 BUFF 选择含价格、技能卡解锁、奖励领取、规则双槽位、中期升级结算屏）；四级优先级原生语音排队（`SpeechBridge.exe` 新增 `QUEUE|`，修复概率漏读与频繁掐断）；对局按钮/选杯/选项导航即时播报与菜单去重修复 |
@@ -24,6 +25,26 @@
 | 0.0.0.5-alpha | 2026-12-14 | 制作人员分页朗读（`DT_StaffRoll` 1126 行，每页 8 行）；菜单灵魂说明不刷屏；`F8` 帮助补翻页键 |
 | 0.0.0.4-alpha | 2026-12-14 | 技能卡阶段、弃牌阶段；梵诡规则正文（离线 `famrule.lua`）；弹窗 `F9`/`Backspace`；界面导航；BAD END 结算；选杯改 `Select(pawn)` 修掉 0 度通关；图鉴/卡牌详情；简中 / 英 / 日提示（`zh-hant` 复用简中） |
 | 0.0.0.1–0.0.0.3 | 2026-12-13 前后 | 内部迭代：标题/难度/3D 探索/剧情对话/选项/桌面 HUD/酒瓶/选杯/结算等基础能力；未单独发布 |
+
+---
+
+## 0.0.0.12-alpha — 消除 FindAllOf 卡顿、增强撞墙音效与菜单 1D 线性导航（2026-12-30）
+
+**一、大幅削减 `FindAllOf` 扫描消除卡顿（`focus.lua`、`explore.lua`、`main.lua`）**
+
+- `focus.lua` 缓存 `UINavPCComponent`（使用前校验 `IsValid()`）；`explore.lua` 缓存 `BP_Player_Search_C` 并彻底移除 `in_explore_fast()` 内每 450ms 的 `ui.collect()` 全图 `TextBlock` 扫描。
+- `main.lua` 主循环与快循环按当前活动场景（3D 探索 / 标题设置 / 对决）做门控，非当前场景的模块直接跳过，将游戏线程每秒全对象扫描削减约 80%–90%。
+
+**二、增强 3D 撞墙音效与触发灵敏度（`tools/speech-bridge/Program.cs`、`explore.lua`）**
+
+- `PlayBump()` 提升至 `gain=0.88`、`115ms`、加入 185Hz 基频 + 2/3 次谐波与 9ms 敲击瞬态，在游戏 BGM 与脚步声中清晰可辨；新增菜单边界提示音 `SFX|edge`。
+- `explore.lua` 改为首拍受阻即响（450ms 重复间隔），并补上**贴墙前推/斜向蹭墙（前方射线 < 62cm）**触发，解决“撞墙没反应”。
+
+**三、菜单 1D 线性光标导航与左右调进度条（新增 `linear_nav.lua`、`main.lua`）**
+
+- 实机探针确认 `UINavigation` 原生接口：`UINavPCComponent:SetAllowDirectionalInput(false/true)`、`UINavPCComponent:NotifyNavigatedTo(comp)`、`UINavComponent:CanBeNavigated()` 与 `UINavHorizontalComponent:NavigateLeft/Right()`。
+- 常规菜单（标题、设置、游戏菜单、难度选择、状态确认等）激活时自动挂起游戏 2D 坐标方向导航：上/下方向键 1D 线性遍历当前菜单全部可导航控件（含标题左右双列，到顶/到底播 `SFX|edge`），左/右方向键调用原生 `NavigateLeft`/`NavigateRight` 调整音量进度条与设置选项并立即报新值，`Enter` 与 `Esc` 保持原生；进入剧情选项、对决准备、弹窗或 3D 探索时成对恢复原生方向导航。
+- 校验：`check_lua` 30/30、`check_lang_keys` 517 键三表对齐 / 328 引用、`check_lang_dupes` 与 `check_globals` 全绿；`SpeechBridge.exe` 已重编并随包更新。升级时请连同 `bridge\` 目录完整覆盖。
 
 ---
 

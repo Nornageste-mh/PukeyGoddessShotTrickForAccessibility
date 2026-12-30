@@ -23,6 +23,7 @@ local Trick = require('trick')
 local Bridge = require('bridge')
 local Diag = require('diag')
 local Cutscene = require('cutscene')
+local LinearNav = require('linear_nav')
 
 local mod_dir
 do
@@ -237,10 +238,22 @@ local function prep_nav_hint()
     end)
     if not ok or res == nil then return end
 end
-bind(Key.LEFT_ARROW, 'LEFT_ARROW', prep_nav_hint)
-bind(Key.RIGHT_ARROW, 'RIGHT_ARROW', prep_nav_hint)
-bind(Key.UP_ARROW, 'UP_ARROW', prep_nav_hint)
-bind(Key.DOWN_ARROW, 'DOWN_ARROW', prep_nav_hint)
+bind(Key.LEFT_ARROW, 'LEFT_ARROW', function()
+    if LinearNav.adjust(-1) then return end
+    prep_nav_hint()
+end)
+bind(Key.RIGHT_ARROW, 'RIGHT_ARROW', function()
+    if LinearNav.adjust(1) then return end
+    prep_nav_hint()
+end)
+bind(Key.UP_ARROW, 'UP_ARROW', function()
+    if LinearNav.step(-1) then return end
+    prep_nav_hint()
+end)
+bind(Key.DOWN_ARROW, 'DOWN_ARROW', function()
+    if LinearNav.step(1) then return end
+    prep_nav_hint()
+end)
 bind(Key.A, 'A', prep_nav_hint)
 bind(Key.D, 'D', prep_nav_hint)
 bind(Key.S, 'S', prep_nav_hint)
@@ -440,32 +453,44 @@ local function tick()
             UI.tick()
             Story.tick()
         end
-        -- 控件朗读：UINavPCComponent.ActiveWidget 是缓存对象，开销很小。
-        -- 酒诡图鉴：只在图鉴打开时读一张卡（切换卡片即播报）。
-        if CFG.trick_tick ~= false then Tricklists.tick() end
-        -- 游戏菜单：按钮焦点或数值变化时播报。
-        if CFG.menu_tick ~= false then Menu.tick() end
+        -- 按当前活动界面做门控：非当前场景的模块直接跳过，大幅减少游戏线程 FindAllOf 扫描卡顿。
+        local in_exp = Explore.in_explore()
+        local active_cls = Focus.active_class() or ''
+        local in_front_menu = (active_cls == 'WB_Title_C' or active_cls == 'WB_Setting_C' or active_cls == 'WB_Credits_C')
+
+        -- 酒诡图鉴：只在图鉴或灵魂解锁屏活动时检查。
+        if CFG.trick_tick ~= false and (active_cls == 'WB_TrickList_C' or active_cls == 'WB_SoulTrickResult_C' or (not in_exp and not in_front_menu and tick_count % 2 == 0)) then
+            Tricklists.tick()
+        end
+        -- 游戏菜单：只在游戏菜单活动时检查。
+        if CFG.menu_tick ~= false and (active_cls == 'WB_GameMenu_C' or (not in_exp and not in_front_menu and tick_count % 2 == 0)) then
+            Menu.tick()
+        end
         -- 场景动画/过场影片/漫画分镜影像口述（仅在资产变化时排队播报，不抢对白）。
         if CFG.audio_description ~= false then Cutscene.tick() end
-        -- 难度选择：焦点落到卡片上就会改难度，换卡/换到按钮都补一句。
-        if CFG.screens_tick ~= false then require('screens').tick() end
-        -- 对决准备：魔女亮出本回合的酒诡/规则卡时读一次。
-        if CFG.prep_tick ~= false then Prep.tick() end
-        -- 选杯阶段：模组只跟踪游戏自己的高亮变化补一句。
-        -- 回合播报排在阶段播报前面：新一轮先报「第几轮、双方醉度、手牌」，再报「选酒阶段」。
-        if CFG.announce_tick ~= false then Announce.tick() end
-        if CFG.state_tick ~= false then State.tick() end
+        -- 难度选择 / 升级结算 / 灵魂 BUFF 对话：仅在非标题/非探索或探索对话框出现时检查。
+        if CFG.screens_tick ~= false and (not in_exp or tick_count % 2 == 0) then
+            require('screens').tick()
+        end
+        -- 对决相关模块（Prep / Announce / State / Hand / CardDetail）：在 3D 探索或标题/设置/制作人员屏直接跳过。
+        if not in_exp and not in_front_menu then
+            if CFG.prep_tick ~= false then Prep.tick() end
+            if CFG.announce_tick ~= false then Announce.tick() end
+            if CFG.state_tick ~= false then State.tick() end
+            if CFG.hand_tick ~= false then Hand.panel_tick() end
+            if CFG.card_tick ~= false then CardDetail.tick() end
+        end
+        -- 成对同步菜单线性导航门控：在常规菜单中挂起游戏 2D 方向导航，离开后立刻恢复。
+        LinearNav.sync_gate()
         if CFG.focus_tick ~= false then Focus.tick() end
-        -- 手牌面板：打开/换牌时读卡名与效果（只在面板可见时扫）。
-        if CFG.hand_tick ~= false then Hand.panel_tick() end
-        -- 制作人员：界面一出现就自动念第 1 页（分页读，别一次念 1126 行）。
-        if CFG.credits_tick ~= false then require('staffroll').tick() end
-        -- 卡牌详情页：出现/切卡时读名字、条件、效果、费用。
-        if CFG.card_tick ~= false then CardDetail.tick() end
-        -- 走不动提醒要按正常节拍检查（Explore.tick 每 4 拍才跑一次）。
-        if CFG.blocked_tick ~= false then Explore.tick_blocked() end
-        -- 空间探索：FindAllOf 较重，降到约 1.2 秒一次。
-        if CFG.explore_tick ~= false and tick_count % 4 == 0 then Explore.tick() end
+        -- 制作人员：只在制作人员界面活动时检查。
+        if CFG.credits_tick ~= false and active_cls == 'WB_Credits_C' then
+            require('staffroll').tick()
+        end
+        -- 空间探索：仅在非标题/设置屏且每 4 拍（约 2 秒）检查一次。
+        if CFG.explore_tick ~= false and not in_front_menu and tick_count % 4 == 0 then
+            Explore.tick()
+        end
     end)
     if not ok then U.log('tick error: %s', tostring(err)) end
     ExecuteWithDelay(CFG.tick_interval_ms or 300, tick)
@@ -492,12 +517,13 @@ local function fast_tick()
         Dialogue.tick_approach()
         -- 弹窗盖住界面时跳过手牌与探索快循环，避免后台无效扫描与串话。
         if not modal_visible() then
-            -- 手牌/技能卡焦点：快循环读卡（隔拍约 240ms，避免快速换卡漏读）
-            Focus.tick_fast()
-            -- 3D 探索快循环：游戏准星锁定播报、低延迟撞墙/障碍感知、锁定目标行进引导
-            if CFG.explore_tick ~= false then Explore.tick_fast() end
-            -- 查看手牌面板：面板内换卡也走快循环
-            Hand.panel_tick()
+            if CFG.explore_tick ~= false and Explore.in_explore() then
+                -- 3D 探索快循环：准星锁定、高灵敏撞墙音效与立体声音频信标
+                Explore.tick_fast()
+            else
+                -- 非探索期才检查手牌焦点快循环（隔拍约 240ms），探索期零开销
+                Focus.tick_fast()
+            end
         end
     end)
     if not ok then U.log('fast tick error: %s', tostring(err)) end

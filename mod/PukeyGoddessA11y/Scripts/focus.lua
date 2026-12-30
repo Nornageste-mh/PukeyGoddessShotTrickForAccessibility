@@ -253,22 +253,47 @@ local function label_for_component(widget, comp, texts)
 end
 
 -- 找到当前拥有焦点的导航控件：以 UINavPCComponent.ActiveWidget 为准。
--- 这是游戏自己的“当前菜单”状态，比扫描可见控件可靠。
-local function find_widget()
+-- 缓存 UINavPCComponent 实例（使用前校验 IsValid），避免每拍全量 FindAllOf 引起游戏线程卡顿。
+local cached_nav_pc = nil
+local cached_nav_pc_at = 0
+
+local function get_nav_pc()
+    if is_widget_alive(cached_nav_pc) then return cached_nav_pc end
+    local now = U.clock_ms()
+    if now - cached_nav_pc_at < 1000 then return nil end
+    cached_nav_pc_at = now
     local pcs = FindAllOf('UINavPCComponent') or {}
     for i = 1, #pcs do
-        local pc = pcs[i]
-        local w = nil
-        pcall(function() w = pc.ActiveWidget end)
-        if is_widget_alive(w) then return w end
-        local sub = nil
-        pcall(function() sub = pc.ActiveSubWidget end)
-        if is_widget_alive(sub) then return sub end
+        if is_widget_alive(pcs[i]) then
+            cached_nav_pc = pcs[i]
+            return cached_nav_pc
+        end
     end
+    cached_nav_pc = nil
+    return nil
+end
+
+local function find_widget()
+    local pc = get_nav_pc()
+    if pc == nil then return nil end
+    local w = nil
+    pcall(function() w = pc.ActiveWidget end)
+    if is_widget_alive(w) then return w end
+    local sub = nil
+    pcall(function() sub = pc.ActiveSubWidget end)
+    if is_widget_alive(sub) then return sub end
     return nil
 end
 
 M.find_widget = find_widget
+M.nav_pc = get_nav_pc
+M.component_speech = component_speech
+function M.sync_spoken(line)
+    if line == nil or line == '' then return end
+    M.last_sig = line
+    M.last_spoken = line
+    M.last_spoken_at = U.clock_ms()
+end
 
 -- 从文本块名字里提取方向标签（TextBox_Left → Left）
 local function text_dirs(texts)

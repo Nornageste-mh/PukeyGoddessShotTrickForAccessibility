@@ -270,6 +270,9 @@ internal static class Program
             case "tick":
                 AudioEngine.PlayTick();
                 break;
+            case "edge":
+                AudioEngine.PlayEdge();
+                break;
             case "wall":
                 double wpan = parts.Length > 1 && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var wp) ? wp : 0.0;
                 AudioEngine.PlayWall(wpan);
@@ -376,37 +379,53 @@ internal static class Program
             }
         }
 
-        // 撞墙/遇障低频闷响（85ms，130Hz -> 60Hz 滑降）
+        // 撞墙/遇障清晰闷响（115ms，含中低频谐波与 8ms 敲击瞬态，在 BGM 与脚步声中清晰可辨）
         public static void PlayBump()
         {
-            PlayWav(Synthesize(85, pan: 0.0, gain: 0.55, (t, dur) =>
+            PlayWav(Synthesize(115, pan: 0.0, gain: 0.88, (t, dur) =>
             {
                 double p = t / dur;
-                double freq = 130.0 - 70.0 * p;
-                double env = Math.Sin(Math.PI * Math.Min(1.0, p / 0.12)) * Math.Exp(-4.2 * p);
-                return (Math.Sin(2.0 * Math.PI * freq * t) + 0.35 * Math.Sin(2.0 * Math.PI * freq * 0.5 * t)) * env;
+                double freq = 185.0 - 85.0 * p;
+                double bodyEnv = Math.Min(1.0, p / 0.06) * Math.Exp(-3.6 * p);
+                double body = (0.65 * Math.Sin(2.0 * Math.PI * freq * t)
+                             + 0.35 * Math.Sin(2.0 * Math.PI * (freq * 2.0) * t)
+                             + 0.20 * Math.Sin(2.0 * Math.PI * (freq * 3.0) * t)) * bodyEnv;
+                double knock = t < 0.009 ? (0.45 * Math.Sin(2.0 * Math.PI * 1350.0 * t) * (1.0 - t / 0.009)) : 0.0;
+                return body + knock;
             }));
         }
 
-        // 方向性近障提示（65ms，210Hz 带左右声像）
+        // 方向性近障提示（75ms，280Hz + 560Hz 带左右声像）
         public static void PlayWall(double pan)
         {
-            PlayWav(Synthesize(65, pan: Math.Clamp(pan, -1.0, 1.0), gain: 0.45, (t, dur) =>
+            PlayWav(Synthesize(75, pan: Math.Clamp(pan, -1.0, 1.0), gain: 0.72, (t, dur) =>
             {
                 double p = t / dur;
-                double env = Math.Min(1.0, p / 0.15) * (1.0 - p);
-                return Math.Sin(2.0 * Math.PI * 210.0 * t) * env;
+                double env = Math.Min(1.0, p / 0.10) * Math.Exp(-3.2 * p);
+                return (0.70 * Math.Sin(2.0 * Math.PI * 280.0 * t) + 0.30 * Math.Sin(2.0 * Math.PI * 560.0 * t)) * env;
             }));
         }
 
-        // 轻触短滴答（30ms，用于目标切换/边界提示）
+        // 轻触短滴答（35ms，用于目标切换/线性导航）
         public static void PlayTick()
         {
-            PlayWav(Synthesize(30, pan: 0.0, gain: 0.35, (t, dur) =>
+            PlayWav(Synthesize(35, pan: 0.0, gain: 0.45, (t, dur) =>
             {
                 double p = t / dur;
                 double env = (1.0 - p) * (1.0 - p);
-                return Math.Sin(2.0 * Math.PI * 920.0 * t) * env;
+                return Math.Sin(2.0 * Math.PI * 960.0 * t) * env;
+            }));
+        }
+
+        // 线性导航到达顶部/底部边界提示音（55ms，低沉双频提示）
+        public static void PlayEdge()
+        {
+            PlayWav(Synthesize(55, pan: 0.0, gain: 0.55, (t, dur) =>
+            {
+                double p = t / dur;
+                double freq = p < 0.45 ? 420.0 : 300.0;
+                double env = Math.Min(1.0, p / 0.08) * (1.0 - p);
+                return Math.Sin(2.0 * Math.PI * freq * t) * env;
             }));
         }
 

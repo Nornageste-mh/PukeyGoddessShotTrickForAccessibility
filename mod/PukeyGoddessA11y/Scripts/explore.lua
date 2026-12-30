@@ -210,12 +210,26 @@ local function pawn()
     return nil
 end
 
+local cached_search_pawn = nil
+local cached_search_pawn_at = 0
+
 local function search_pawn()
+    if is_live_obj(cached_search_pawn) then return cached_search_pawn end
+    local now = U.clock_ms()
+    if now - cached_search_pawn_at < 1200 then return nil end
+    cached_search_pawn_at = now
     local arr = U.safe(function() return FindAllOf('BP_Player_Search_C') end, nil)
-    if arr == nil then return nil end
-    for i = 1, #arr do
-        if is_live_obj(arr[i]) then return arr[i] end
+    if arr == nil then
+        cached_search_pawn = nil
+        return nil
     end
+    for i = 1, #arr do
+        if is_live_obj(arr[i]) then
+            cached_search_pawn = arr[i]
+            return cached_search_pawn
+        end
+    end
+    cached_search_pawn = nil
     return nil
 end
 
@@ -1158,8 +1172,9 @@ local function in_explore_fast()
         cached_exploring = false
         return false
     end
-    cached_exploring = require('ui').is_exploring(require('ui').collect())
-    return cached_exploring
+    -- 直接以活体探索 Pawn + 无前景 UI + 无交互占用判定，避免每 450ms 全量扫描 FindAllOf('TextBlock') 引起卡顿。
+    cached_exploring = true
+    return true
 end
 
 -- 供 main.lua 做按键场景作用域隔离：仅在真正 3D 探索且无弹窗/菜单/交互对话时返回 true。
@@ -1239,15 +1254,19 @@ function M.tick_fast()
         local fx, fy = math.cos(math.rad(yaw)), math.sin(math.rad(yaw))
         local input_forward = (ilen > 0.15) and ((ix * fx + iy * fy) / ilen) or 0
 
-        if ilen >= 0.15 and (speed < 35 or moved < 4) then
+        local fdist = (pl ~= nil and (ilen >= 0.1 or speed >= 20)) and ray_clearance(p, pl, yaw, 200) or nil
+        local pushing_wall = (ilen >= 0.1 and input_forward > 0.35 and fdist ~= nil and fdist < 62)
+        local stalled = (ilen >= 0.1 and (speed < 45 or moved < 6))
+
+        if stalled or pushing_wall then
             block_hits = block_hits + 1
-            -- 立即给短促低频撞墙音效（550ms 冷却），替代高频啰唆的 TTS 播报；持续顶墙再给一次简短绕行语音。
-            if block_hits >= 2 and (now - last_bump_sfx_ms) >= 550 and (now - last_lock_ready_ms) >= 1200 then
+            -- 首次受阻或贴墙前推/斜向蹭墙即刻播报清晰撞墙闷响（450ms 间隔），确保一撞就有触觉反馈。
+            if block_hits >= 1 and (now - last_bump_sfx_ms) >= 450 and (now - last_lock_ready_ms) >= 900 then
                 last_bump_sfx_ms = now
                 S.sfx('bump')
             end
-            -- 刚刚对准可交互物后的 1.8 秒内不报「前面挡住了」，避免撞到目标时把「已对准 X，按 E」掐断。
-            if block_hits >= 3 and (now - block_last_ms) >= 2400 and (now - last_lock_ready_ms) >= 1800 then
+            -- 持续顶墙 3 拍以上再给一次简短绕行语音，避免撞墙时反复念长句。
+            if block_hits >= 3 and (now - block_last_ms) >= 2600 and (now - last_lock_ready_ms) >= 1800 then
                 block_hits = 0
                 block_last_ms = now
                 local obs = M.sense_obstacles(350)
@@ -1271,24 +1290,21 @@ function M.tick_fast()
             end
         else
             block_hits = 0
-            -- 正在向前行走时做 1 条前方射线：贴近障碍优先播方向性近障短音效，不再频繁插话打断。
-            if pl ~= nil and speed >= 35 and input_forward > 0.5 then
-                local fdist = ray_clearance(p, pl, yaw, 200)
-                if fdist ~= nil then
-                    if fdist > 125 then
-                        wall_warn_armed = true
-                    elseif fdist < 85 and wall_warn_armed and (now - last_wall_warn_ms) >= 1400 and cur == nil then
-                        wall_warn_armed = false
-                        last_wall_warn_ms = now
-                        local obs = M.sense_obstacles(350)
-                        local wpan = 0.0
-                        if obs ~= nil then
-                            if (obs.left_best or 0) > (obs.right_best or 0) + 40 then wpan = 0.55
-                            elseif (obs.right_best or 0) > (obs.left_best or 0) + 40 then wpan = -0.55 end
-                        end
-                        S.sfx('wall', string.format('%.2f', wpan))
-                        U.log('explore: wall_sfx dist=%.0fcm pan=%.2f', fdist, wpan)
+            -- 正在向前行走时贴近障碍（< 90cm）提前给方向性近障轻响
+            if fdist ~= nil and speed >= 30 and input_forward > 0.4 then
+                if fdist > 120 then
+                    wall_warn_armed = true
+                elseif fdist < 90 and wall_warn_armed and (now - last_wall_warn_ms) >= 1200 and cur == nil then
+                    wall_warn_armed = false
+                    last_wall_warn_ms = now
+                    local obs = M.sense_obstacles(350)
+                    local wpan = 0.0
+                    if obs ~= nil then
+                        if (obs.left_best or 0) > (obs.right_best or 0) + 40 then wpan = 0.55
+                        elseif (obs.right_best or 0) > (obs.left_best or 0) + 40 then wpan = -0.55 end
                     end
+                    S.sfx('wall', string.format('%.2f', wpan))
+                    U.log('explore: wall_sfx dist=%.0fcm pan=%.2f', fdist, wpan)
                 end
             end
         end

@@ -6,10 +6,9 @@
 界面与 3D 探索用键盘操作，激活时直接调游戏自己的动作入口（按钮的绑定事件、`BP_Glass_C:Select(player)`、
 `BCS_InteractObject.StartFocus/Interacted`、`AddYawInput`），**不模拟键鼠**，没有模式键。
 
-- 当前版本：**0.0.0.11-alpha**（见 `CHANGELOG.md`；0.0.0.11 升级 Tolk 3.0.0 支持 NVDA/争渡/保益/SAPI、
-  内置立体声音频信标与撞墙短音效、`[`/`]` 线性目标浏览 + `\` 信标开关、3D 探索键按场景作用域隔离，
-  并接入 `UINavigation` 事件 Hook 降低焦点延迟。
-  更早的 0.0.0.10–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
+- 当前版本：**0.0.0.12-alpha**（见 `CHANGELOG.md`；0.0.0.12 大幅削减 `FindAllOf` 扫描消除卡顿、
+  增强 3D 撞墙音效与斜向蹭墙触发、新增菜单 1D 上下线性导航 + 左右方向键调进度条/选项 `linear_nav.lua`。
+  更早的 0.0.0.11–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
 
 > ## 🎮 关于本作
 >
@@ -181,8 +180,8 @@
 **发布包不含安装脚本**，不需要运行任何程序或脚本。模组**不改游戏本体、不改存档**，
 只在 `ue4ss\Mods\` 下新增自己的目录，并在 `mods.txt` 里启用一行。
 
-发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.11-alpha 约 34 MB），解压后是一个
-`PukeyGoddessA11y\` 文件夹：`Scripts\`（29 个 Lua 脚本）、语音桥 `bridge\SpeechBridge.exe`（自包含，约 73 MB）与
+发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.12-alpha 约 34 MB），解压后是一个
+`PukeyGoddessA11y\` 文件夹：`Scripts\`（30 个 Lua 脚本）、语音桥 `bridge\SpeechBridge.exe`（自包含，约 73 MB）与
 `bridge\nvdaControllerClient.dll`（NV Access 官方 x64 版）、`README` / `安装说明` / `常见问题`、
 `docs\` 下四份公开文档（设计说明 / 交互形态判定 / 测试问卷 / RESTORE）、`LICENSE` / `NOTICE` 与 `licenses\` 第三方许可证、
 `VERSION`、`SHA256SUMS.txt`。**包里不含任何游戏文件。**
@@ -233,7 +232,7 @@ pwsh -File tools\speech-bridge\build.ps1
 # 3) NVDA 支持：把 NV Access 的 nvdaControllerClient.dll（x64）放到 tools\speech-bridge\ 或 dist\bridge-sc\
 #    没有它也能跑，会自动回退 SAPI
 # 4) 组装发布包（产出 dist\PukeyGoddessA11y\ 与 dist\PukeyGoddessA11y-v<版本>.zip）
-pwsh -File tools\package.ps1 -Version 0.0.0.11-alpha -BridgeDir dist\bridge-sc
+pwsh -File tools\package.ps1 -Version 0.0.0.12-alpha -BridgeDir dist\bridge-sc
 ```
 
 把 `dist\PukeyGoddessA11y\` 当成解压后的 `PukeyGoddessA11y\` 文件夹，按上面的步骤 2–5 手动复制与启用即可
@@ -391,7 +390,7 @@ SHA-256，Release 说明里给出 zip 的 SHA-256。
 ### 目录结构
 
 ```
-mod/PukeyGoddessA11y/Scripts/  29 个 Lua 脚本（state/main/focus/hand/prep/trick/cutscene/…）
+mod/PukeyGoddessA11y/Scripts/  30 个 Lua 脚本（state/main/focus/linear_nav/hand/prep/trick/cutscene/…）
 mod/package/                发布包内文档（安装说明.md、常见问题.md）
 bridge/                     发布包里的语音桥（SpeechBridge.exe + nvdaControllerClient.dll；不入 git 仓库）
 docs/交互形态判定.md         本作判定：B 为主、局部 C + 逐界面清点 + 遗留缺陷清单
