@@ -85,6 +85,15 @@ local function bind_game(key, name, fn)
     end)
 end
 
+-- 3D 探索专用热键：仅在真正处于 3D 探索场景且无弹窗/菜单时响应，避免在菜单或对局中误触发。
+local function bind_explore(key, name, fn)
+    bind(key, name, function()
+        if modal_visible() then return end
+        if not Explore.in_explore() then return end
+        fn()
+    end)
+end
+
 -- ============ 键位 ============
 -- 社区惯例：常用功能放主字母区，低频开关放 F 区。
 -- F11 与 UE 的全屏切换冲突，已彻底移除绑定；F9/F10 保留但不再承担选项操作。
@@ -95,6 +104,7 @@ end
 local KEY_DEFAULTS = {
     ui = 'I', reread = 'R', board = 'U', scan = 'P', focus = 'H',
     left = 'J', right = 'L', look_up = 'PAGE_UP', look_down = 'PAGE_DOWN', look_reset = 'HOME',
+    nav_prev = 'OEM_FOUR', nav_next = 'OEM_SIX', beacon = 'OEM_FIVE',
     ahead = 'K', near = 'N', announce = 'M', hand = 'Y',
     face = 'F', interact = 'T', select = 'B', next = 'V', accept = 'B', reroll = 'V',
     glass1 = 'Z', glass2 = 'X', glass3 = 'C', diag = 'G',
@@ -117,6 +127,7 @@ local KEY_LABEL_KEYS = {
     BACKSPACE = 'key_backspace', ENTER = 'key_enter', SPACE = 'key_space',
     OEM_COMMA = 'key_comma', COMMA = 'key_comma',
     OEM_PERIOD = 'key_period', PERIOD = 'key_period',
+    OEM_FOUR = 'key_lbracket', OEM_SIX = 'key_rbracket', OEM_FIVE = 'key_backslash',
     PAGE_UP = 'key_page_up', PAGE_DOWN = 'key_page_down', HOME = 'key_home',
 }
 
@@ -160,8 +171,8 @@ end)
 -- U：读当前局面（桌面/选杯/探索都走这一条）
 bind_game(key_of('board'), key_name('board'), function() State.read_board() end)
 
--- P：扫描周围（雷达）
-bind_game(key_of('scan'), key_name('scan'), function() Explore.scan() end)
+-- P：扫描周围（雷达，仅 3D 探索有效）
+bind_explore(key_of('scan'), key_name('scan'), function() Explore.scan() end)
 
 -- H：读当前控件焦点
 bind_game(key_of('focus'), key_name('focus'), function()
@@ -169,19 +180,23 @@ bind_game(key_of('focus'), key_name('focus'), function()
     if f ~= nil then S.speak(f, 'ui', true) else S.speak(L.t('no_control'), 'ui', true) end
 end)
 
--- J / L：键盘转身（AddYawInput，不是模拟鼠标）。短按 15°，按住连续。
-bind_game(key_of('left'), key_name('left'), function() Turn.left() end)
-bind_game(key_of('right'), key_name('right'), function() Turn.right() end)
--- PageUp / PageDown / Home：3D 视角上下俯仰与回平（SetControlRotation，不模拟鼠标）。
-bind_game(key_of('look_up'), key_name('look_up'), function() Turn.look_up() end)
-bind_game(key_of('look_down'), key_name('look_down'), function() Turn.look_down() end)
-bind_game(key_of('look_reset'), key_name('look_reset'), function() Turn.look_reset() end)
+-- J / L：键盘转身（AddYawInput，仅 3D 探索有效）。短按 15°，按住连续。
+bind_explore(key_of('left'), key_name('left'), function() Turn.left() end)
+bind_explore(key_of('right'), key_name('right'), function() Turn.right() end)
+-- PageUp / PageDown / Home：3D 视角上下俯仰与回平（仅 3D 探索有效）。
+bind_explore(key_of('look_up'), key_name('look_up'), function() Turn.look_up() end)
+bind_explore(key_of('look_down'), key_name('look_down'), function() Turn.look_down() end)
+bind_explore(key_of('look_reset'), key_name('look_reset'), function() Turn.look_reset() end)
+-- [ / ] / \：3D 探索线性浏览目标与立体声音频信标（仅 3D 探索有效）。
+bind_explore(key_of('nav_prev'), key_name('nav_prev'), function() Explore.browse_target(-1) end)
+bind_explore(key_of('nav_next'), key_name('nav_next'), function() Explore.browse_target(1) end)
+bind_explore(key_of('beacon'), key_name('beacon'), function() Explore.toggle_beacon() end)
 
--- K：正前方是什么
-bind_game(key_of('ahead'), key_name('ahead'), function() Turn.ahead() end)
+-- K：正前方是什么（仅 3D 探索有效）
+bind_explore(key_of('ahead'), key_name('ahead'), function() Turn.ahead() end)
 
--- N：走近提醒开关
-bind_game(key_of('near'), key_name('near'), function()
+-- N：走近提醒开关（仅 3D 探索有效）
+bind_explore(key_of('near'), key_name('near'), function()
     CFG.explore_nearby = not (CFG.explore_nearby ~= false)
     S.speak(CFG.explore_nearby and L.t('near_on') or L.t('near_off'))
 end)
@@ -207,9 +222,9 @@ bind_game(key_of('hand'), key_name('hand'), function()
     S.speak(Hand.read(nil, true), 'ui', true)
 end)
 
--- F/T：在附近可交互物之间循环注视、与注视对象交互（走游戏的 StartFocus/Interacted，不模拟鼠标）
-bind_game(key_of('face'), key_name('face'), function() Explore.focus_nearest() end)
-bind_game(key_of('interact'), key_name('interact'), function() Explore.interact() end)
+-- F/T：在附近可交互物之间循环注视、与注视对象交互（仅 3D 探索有效）
+bind_explore(key_of('face'), key_name('face'), function() Explore.focus_nearest() end)
+bind_explore(key_of('interact'), key_name('interact'), function() Explore.interact() end)
 
 -- 方向键 / A / D / S（以及下面 Q/W/E 里的 W）：实测（hold.ps1 修好扩展键标志后）游戏自己会用
 -- 这些键移动焦点。但边缘位置按了没反应，而且焦点移动后的播报要等下一拍 300ms 轮询。这里登记
@@ -371,6 +386,7 @@ bind(Key.F8, 'F8', function()
         .. L.t('help_diag', key_name('diag'))
         .. L.t('help_cancel', key_name('modal_cancel'))
         .. L.t('help_pitch', key_name('look_up'), key_name('look_down'), key_name('look_reset'))
+        .. L.t('help_beacon', key_name('nav_prev'), key_name('nav_next'), key_name('beacon'))
         .. L.t('help_credits', key_name('credits_prev'), key_name('credits_next')))
 end)
 bind(key_of('diag'), key_name('diag'), function()
@@ -509,6 +525,35 @@ end
 
 -- arm_story_input_hook()  -- 禁用
 
+-- 事件驱动焦点加速（UE4SS RegisterHook 实测存在）：
+-- UINavigation 导航/切换活动控件后仅调度一次有界延后（25ms）触发 Focus.tick，
+-- 让菜单与选项焦点切换在毫秒级开口，不再苦等 500ms 主循环；500ms 轮询仍作兜底。
+local focus_hook_pending = false
+local function schedule_focus_read()
+    if focus_hook_pending or CFG.focus_tick == false then return end
+    focus_hook_pending = true
+    ExecuteWithDelay(25, function()
+        focus_hook_pending = false
+        local ok, err = pcall(function() Focus.tick() end)
+        if not ok then U.log('focus hook error: %s', tostring(err)) end
+    end)
+end
+
+local function arm_focus_hooks()
+    for _, fn in ipairs({
+        '/Script/UINavigation.UINavWidget:OnNavigate',
+        '/Script/UINavigation.UINavPCComponent:SetActiveWidget',
+    }) do
+        local ok, err = pcall(function()
+            RegisterHook(fn, function()
+                schedule_focus_read()
+            end)
+        end)
+        U.log('focus hook %s ok=%s%s', fn, tostring(ok), ok and '' or (' err=' .. tostring(err)))
+    end
+end
+
+ExecuteWithDelay(1000, arm_focus_hooks)
 ExecuteWithDelay(1200, tick)
 if CFG.dialogue_tick ~= false then ExecuteWithDelay(1400, fast_tick) end
 U.log('loaded')

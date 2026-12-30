@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.0.0.11-alpha | 2026-12-30 | 语音层升级至 Tolk 3.0.0（原生支持 NVDA / 争渡 ZDSR / 保益 BOY / JAWS / OneCore / SAPI，轮询压至 5ms）；内置立体声 PCM 音效引擎（撞墙闷响、方向性近障轻响、`[`/`]` 线性目标浏览 + `\` 实时立体声音频信标）；接入 `UINavigation` 事件 Hook（`OnNavigate`/`SetActiveWidget`）实现毫秒级焦点响应；3D 探索热键全部按场景作用域隔离 |
 | 0.0.0.10-alpha | 2026-12-29 | 控件与场景导航去啰唆（去「当前：/当前选中：/手牌：」冗余前缀、修状态确认复读、精简 3D 探索进场与 `lock_ready` 冷却去重、修弹窗穿透与 `prep` 边缘提示连刷）；新增 3D 视角上下俯仰与回平（`PageUp`/`PageDown`/`Home`，原生 `SetControlRotation`）；手牌改读真实当前等级效果（`SkillItemRanks`）；新增场景动画/过场影片/漫画分镜影像口述模块（`cutscene.lua`，33 项脚本核实条目，P2 排队不抢对白） |
 | 0.0.0.9-alpha | 2026-12-18 | 3D 探索盲玩重构（真实碰撞过滤/分房间/双高度射线避障/准星转向提示）；核心正文自动朗读（灵魂 BUFF 选择含价格、技能卡解锁、奖励领取、规则双槽位、中期升级结算屏）；四级优先级原生语音排队（`SpeechBridge.exe` 新增 `QUEUE|`，修复概率漏读与频繁掐断）；对局按钮/选杯/选项导航即时播报与菜单去重修复 |
 | 0.0.0.8-alpha | 2026-12-16 | 规则牌正文自动朗读（规则屏 `SuggestFamRule` 正文 + 按正文反查规则名）；技能卡选杯高亮跟读与查验结果；第 2 回合起选酒界面不再误判为规则牌（可见 chooser 文案优先、能力仅兜底；回合间瓶板/倒酒/「本回合结束」不误报不重复） |
@@ -23,6 +24,26 @@
 | 0.0.0.5-alpha | 2026-12-14 | 制作人员分页朗读（`DT_StaffRoll` 1126 行，每页 8 行）；菜单灵魂说明不刷屏；`F8` 帮助补翻页键 |
 | 0.0.0.4-alpha | 2026-12-14 | 技能卡阶段、弃牌阶段；梵诡规则正文（离线 `famrule.lua`）；弹窗 `F9`/`Backspace`；界面导航；BAD END 结算；选杯改 `Select(pawn)` 修掉 0 度通关；图鉴/卡牌详情；简中 / 英 / 日提示（`zh-hant` 复用简中） |
 | 0.0.0.1–0.0.0.3 | 2026-12-13 前后 | 内部迭代：标题/难度/3D 探索/剧情对话/选项/桌面 HUD/酒瓶/选杯/结算等基础能力；未单独发布 |
+
+---
+
+## 0.0.0.11-alpha — Tolk 3.0.0 多读屏支持、立体声音频信标、撞墙音效与事件化降延迟（2026-12-30）
+
+**一、语音层升级至 Tolk 3.0.0 + 5ms 低延迟 + 立体声 PCM 音效引擎（`tools/speech-bridge/Program.cs`、`speech.lua`）**
+
+- **多读屏原生支持**：接入 `boz700908/tolk`（x64 Release 九文件白名单：`Tolk.dll`、`nvdaControllerClient64.dll`、`ZDSRAPI_x64.dll`、`byctrl-x64.dll`、`SAAPI64.dll` 等），开箱支持 **NVDA / 争渡（ZDSR）/ 保益（BOY）/ JAWS / OneCore / SAPI**，缺失 `Tolk.dll` 时自动回退 NVDA 直连 / SAPI；桥侧队列轮询从 40ms 压至 5ms。
+- **内置立体声 PCM 合成引擎**：通过 WinMM `PlaySound(SND_MEMORY | SND_ASYNC)` 零外置音频依赖合成短音效，支持 `SFX|bump`（撞墙低频闷响）、`SFX|wall|<pan>`（方向性近障轻响）、`SFX|tick`（目标切换轻滴答）与 `SFX|beacon|<pan>|<dist>|<front>|<aligned>`（恒功率左右声道立体声音频信标）。
+
+**二、3D 导航升级与场景键位隔离（`explore.lua`、`main.lua`、`config.lua`、`lang.lua`）**
+
+- **`[` / `]` 线性浏览目标 + `\` 立体声音频信标**：`[`（`OEM_FOUR`）/ `]`（`OEM_SIX`）在当前房间可交互目标间线性前后切换并简洁报出名称、方位与距离（不强行转动视角）；`\`（`OEM_FIVE`）开关实时立体声音频信标（左右声像指示方向、脉冲频率随距离变化、前后音色区分、抵达准星自动关闭）。
+- **撞墙与近障音效替代啰唆播报**：撞墙优先触发 550ms 冷却的低频闷响，持续顶墙才补一次绕行提示；近障优先触发方向性轻响。
+- **场景键位作用域隔离**：新增 `bind_explore`，将 `J`/`L`、`PageUp`/`PageDown`/`Home`、`[`/`]`/`\`、`K`/`P`/`F`/`T`/`N` 全部严格限定在 3D 探索场景生效，菜单与对局中零误触。
+
+**三、事件化降延迟（`main.lua`）**
+
+- 接入实测可用的 `RegisterHook('/Script/UINavigation.UINavWidget:OnNavigate')` 与 `RegisterHook('/Script/UINavigation.UINavPCComponent:SetActiveWidget')`，在原生导航提交后 25ms 内触发 `Focus.tick()`，显著降低菜单与选项焦点播报延迟（500ms 主循环保留作兜底）。
+- 实测（2026-12-30 `12:52–12:54`）：`SpeechBridge` 以 `backend=tolk:NVDA tolk=True` 启动并正常发声；3D 探索下 `in_explore=true`、`browse_target` / `toggle_beacon` / `SFX|bump` / `SFX|wall` 全部实机验证通过；两个 `UINavigation` Hook 均成功注册无报错；四项静态校验全绿（`check_lua` 29/29、`check_lang_keys` 517 键三表对齐 / 328 引用、`check_lang_dupes` 与 `check_globals` 通过）。升级时请连同 `bridge\` 目录完整覆盖。
 
 ---
 

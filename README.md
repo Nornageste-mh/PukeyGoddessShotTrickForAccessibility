@@ -6,9 +6,10 @@
 界面与 3D 探索用键盘操作，激活时直接调游戏自己的动作入口（按钮的绑定事件、`BP_Glass_C:Select(player)`、
 `BCS_InteractObject.StartFocus/Interacted`、`AddYawInput`），**不模拟键鼠**，没有模式键。
 
-- 当前版本：**0.0.0.10-alpha**（见 `CHANGELOG.md`；0.0.0.10 导航去啰唆与防穿透、新增 3D 视角上下俯仰与回平、
-  手牌改读真实当前等级效果、新增场景动画与漫画分镜影像口述 `cutscene.lua`。
-  更早的 0.0.0.9–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
+- 当前版本：**0.0.0.11-alpha**（见 `CHANGELOG.md`；0.0.0.11 升级 Tolk 3.0.0 支持 NVDA/争渡/保益/SAPI、
+  内置立体声音频信标与撞墙短音效、`[`/`]` 线性目标浏览 + `\` 信标开关、3D 探索键按场景作用域隔离，
+  并接入 `UINavigation` 事件 Hook 降低焦点延迟。
+  更早的 0.0.0.10–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
 
 > ## 🎮 关于本作
 >
@@ -180,7 +181,7 @@
 **发布包不含安装脚本**，不需要运行任何程序或脚本。模组**不改游戏本体、不改存档**，
 只在 `ue4ss\Mods\` 下新增自己的目录，并在 `mods.txt` 里启用一行。
 
-发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.10-alpha 约 33 MB），解压后是一个
+发布包在 GitHub Releases 里（`PukeyGoddessA11y-v<版本>.zip`，0.0.0.11-alpha 约 34 MB），解压后是一个
 `PukeyGoddessA11y\` 文件夹：`Scripts\`（29 个 Lua 脚本）、语音桥 `bridge\SpeechBridge.exe`（自包含，约 73 MB）与
 `bridge\nvdaControllerClient.dll`（NV Access 官方 x64 版）、`README` / `安装说明` / `常见问题`、
 `docs\` 下四份公开文档（设计说明 / 交互形态判定 / 测试问卷 / RESTORE）、`LICENSE` / `NOTICE` 与 `licenses\` 第三方许可证、
@@ -232,7 +233,7 @@ pwsh -File tools\speech-bridge\build.ps1
 # 3) NVDA 支持：把 NV Access 的 nvdaControllerClient.dll（x64）放到 tools\speech-bridge\ 或 dist\bridge-sc\
 #    没有它也能跑，会自动回退 SAPI
 # 4) 组装发布包（产出 dist\PukeyGoddessA11y\ 与 dist\PukeyGoddessA11y-v<版本>.zip）
-pwsh -File tools\package.ps1 -Version 0.0.0.10-alpha -BridgeDir dist\bridge-sc
+pwsh -File tools\package.ps1 -Version 0.0.0.11-alpha -BridgeDir dist\bridge-sc
 ```
 
 把 `dist\PukeyGoddessA11y\` 当成解压后的 `PukeyGoddessA11y\` 文件夹，按上面的步骤 2–5 手动复制与启用即可
@@ -259,7 +260,8 @@ pwsh -File tools\package.ps1 -Version 0.0.0.10-alpha -BridgeDir dist\bridge-sc
 | `Enter` / `Space` | 推进剧情、确认、选项（游戏原生）。**酒瓶阶段回车 = 更改**（扣金币重抽）；**技能卡阶段回车 = 直接用当前卡**；规则牌接受动画期间不要连按 | 游戏 |
 | `Esc` | 游戏菜单（游戏原生） | 游戏 |
 | `J` / `L` | 左转 / 右转 15° 步进（`AddYawInput`），按住连续转，每 45° 报一次角度 | 补丁 |
-| `PageUp` / `PageDown` / `Home` | 3D 视角抬头 / 低头（10° 步进，按住连续）/ 视角回平（0°） | 补丁 |
+| `PageUp` / `PageDown` / `Home` | 3D 视角抬头 / 低头（10° 步进，按住连续）/ 视角回平（0°）（仅 3D 探索有效） | 补丁 |
+| `[` / `]` / `\` | 3D 探索线性浏览目标（报名称、方位、距离）/ 开关立体声音频信标（仅 3D 探索有效） | 补丁 |
 | `K` | 正前方最近的可交互物（35° 锥形内，含距离、名称、动作） | 补丁 |
 | `P` | 扫描周围可交互物（12 米内最近 6 个，按距离排序） | 补丁 |
 | `F` / `T` | 注视循环（5 米内最多 8 个）/ 与注视对象交互（没反应会说明并静音它 10 分钟） | 补丁 |

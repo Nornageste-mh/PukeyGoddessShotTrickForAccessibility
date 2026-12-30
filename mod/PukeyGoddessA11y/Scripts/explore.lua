@@ -656,6 +656,9 @@ end
 
 local nav_target = nil
 local cycle_index = 0
+local beacon_on = false
+local last_beacon_ms = 0
+local last_bump_sfx_ms = 0
 local last_game_target_path = ''
 local last_lock_ready_path = ''
 local last_lock_ready_ms = 0
@@ -695,6 +698,78 @@ end
 
 function M.nav_target_info()
     return nav_target_alive()
+end
+
+-- [ / ] 键：在当前房间可交互目标列表中线性前后浏览，只报目标名、方位与距离，不强行转动视角。
+function M.browse_target(dir)
+    local p, list, fam_extra = collect_targets(2200)
+    if p == nil then return nil end
+    if list == nil or #list == 0 then
+        local msg = M.table_hint()
+        if fam_extra and fam_extra > 0 then
+            msg = msg .. '；' .. L.t('explore_fam_extra', fam_extra)
+        end
+        S.speak(msg, 'ui')
+        return nil
+    end
+    local step = (dir ~= nil and dir < 0) and -1 or 1
+    if cycle_index < 1 or cycle_index > #list then
+        cycle_index = (step > 0) and 1 or #list
+    else
+        cycle_index = ((cycle_index - 1 + step) % #list) + 1
+    end
+    local it = list[cycle_index]
+    nav_target = it.obj
+    last_guide_ms = 0
+    last_guide_dist = nil
+    last_guide_hour = nil
+    S.sfx('tick')
+    local pos
+    if it.dir_key == 'under' then
+        pos = L.t('at_feet')
+    else
+        local d = it.dir ~= '' and (it.dir .. ' ') or ''
+        pos = d .. dist_text(it.dist)
+    end
+    local msg = L.t('explore_browse_item', it.text, pos)
+    S.speak(msg, 'ui')
+    U.log('explore: browse %d/%d %s', cycle_index, #list, msg)
+    return it
+end
+
+-- \ 键：开关对当前选中目标的立体声音频信标（左/右声道声像 + 距离脉冲频率 + 前/后音色区分）。
+function M.toggle_beacon()
+    if beacon_on then
+        beacon_on = false
+        S.speak(L.t('explore_beacon_off'), 'ui')
+        U.log('explore: beacon off')
+        return false
+    end
+    local nt = nav_target_alive()
+    if nt == nil then
+        local p, list = collect_targets(2200)
+        if p == nil or list == nil or #list == 0 then
+            S.speak(L.t('explore_beacon_none'), 'ui')
+            return false
+        end
+        cycle_index = 1
+        nav_target = list[1].obj
+        nt = nav_target_alive()
+        if nt == nil then
+            S.speak(L.t('explore_beacon_none'), 'ui')
+            return false
+        end
+    end
+    beacon_on = true
+    last_beacon_ms = 0
+    local msg = L.t('explore_beacon_on', nt.short_name)
+    S.speak(msg, 'ui')
+    U.log('explore: beacon on -> %s', nt.short_name)
+    return true
+end
+
+function M.beacon_active()
+    return beacon_on
 end
 
 -- 兼容接口：保留但不再用 StartFocus 跟游戏射线打架。
@@ -1043,6 +1118,7 @@ function M.reset_nearby()
     near_announced = {}
     near_primed = false
     nav_target = nil
+    beacon_on = false
     last_game_target_path = ''
 end
 
@@ -1086,6 +1162,11 @@ local function in_explore_fast()
     return cached_exploring
 end
 
+-- 供 main.lua 做按键场景作用域隔离：仅在真正 3D 探索且无弹窗/菜单/交互对话时返回 true。
+function M.in_explore()
+    return in_explore_fast()
+end
+
 -- 低延迟撞墙/避障检测状态
 local block_hits = 0
 local block_last_ms = 0
@@ -1110,6 +1191,7 @@ function M.tick_fast()
         block_hits = 0
         prev_pos = nil
         last_game_target_path = ''
+        beacon_on = false
         return nil
     end
     local p = search_pawn()
@@ -1159,8 +1241,13 @@ function M.tick_fast()
 
         if ilen >= 0.15 and (speed < 35 or moved < 4) then
             block_hits = block_hits + 1
+            -- 立即给短促低频撞墙音效（550ms 冷却），替代高频啰唆的 TTS 播报；持续顶墙再给一次简短绕行语音。
+            if block_hits >= 2 and (now - last_bump_sfx_ms) >= 550 and (now - last_lock_ready_ms) >= 1200 then
+                last_bump_sfx_ms = now
+                S.sfx('bump')
+            end
             -- 刚刚对准可交互物后的 1.8 秒内不报「前面挡住了」，避免撞到目标时把「已对准 X，按 E」掐断。
-            if block_hits >= 2 and (now - block_last_ms) >= 1800 and (now - last_lock_ready_ms) >= 1800 then
+            if block_hits >= 3 and (now - block_last_ms) >= 2400 and (now - last_lock_ready_ms) >= 1800 then
                 block_hits = 0
                 block_last_ms = now
                 local obs = M.sense_obstacles(350)
@@ -1184,27 +1271,56 @@ function M.tick_fast()
             end
         else
             block_hits = 0
-            -- 正在向前行走时做 1 条前方射线，提前预警贴近墙/吧台
+            -- 正在向前行走时做 1 条前方射线：贴近障碍优先播方向性近障短音效，不再频繁插话打断。
             if pl ~= nil and speed >= 35 and input_forward > 0.5 then
                 local fdist = ray_clearance(p, pl, yaw, 200)
                 if fdist ~= nil then
                     if fdist > 125 then
                         wall_warn_armed = true
-                    elseif fdist < 85 and wall_warn_armed and (now - last_wall_warn_ms) >= 2200 and cur == nil then
+                    elseif fdist < 85 and wall_warn_armed and (now - last_wall_warn_ms) >= 1400 and cur == nil then
                         wall_warn_armed = false
                         last_wall_warn_ms = now
                         local obs = M.sense_obstacles(350)
-                        local msg = L.t('explore_approach_wall', dist_short(fdist), M.escape_hint(obs))
-                        S.speak(msg, 'ui')
-                        U.log('explore: approach_wall %s', msg)
-                        return msg
+                        local wpan = 0.0
+                        if obs ~= nil then
+                            if (obs.left_best or 0) > (obs.right_best or 0) + 40 then wpan = 0.55
+                            elseif (obs.right_best or 0) > (obs.left_best or 0) + 40 then wpan = -0.55 end
+                        end
+                        S.sfx('wall', string.format('%.2f', wpan))
+                        U.log('explore: wall_sfx dist=%.0fcm pan=%.2f', fdist, wpan)
                     end
                 end
             end
         end
 
-        -- 3. 锁定目标行进引导（只在移动中且未准星锁定时温和纠偏，避免站着刷屏）
-        if cur == nil and speed >= 30 then
+        -- 3. 立体声音频信标（\ 开关）：按目标相对方位与距离发出立体声脉冲，抵达准星时自动关闭。
+        if beacon_on then
+            local nt = nav_target_alive()
+            if nt == nil then
+                beacon_on = false
+                S.speak(L.t('explore_beacon_lost'), 'ambient')
+            elseif cur ~= nil and cur == nt.obj then
+                beacon_on = false
+                S.sfx('beacon', '0.00', '0.50', 1, 1)
+                U.log('explore: beacon arrived -> %s', nt.short_name)
+            else
+                local dist_m = (nt.dist or 300) / 100.0
+                local rel = nt.rel or 0
+                local abs_rel = math.abs(rel)
+                local aligned = (abs_rel <= 15) and 1 or 0
+                local front = (abs_rel <= 90) and 1 or 0
+                local pan = math.sin(math.rad(rel))
+                local interval = math.floor(math.max(320, math.min(850, 260 + dist_m * 65)))
+                if aligned == 1 then interval = math.floor(interval * 0.8) end
+                if (now - last_beacon_ms) >= interval then
+                    last_beacon_ms = now
+                    S.sfx('beacon', string.format('%.2f', pan), string.format('%.2f', dist_m), front, aligned)
+                end
+            end
+        end
+
+        -- 4. 锁定目标行进引导（信标关闭时才走温和文字纠偏，避免与信标叠音）
+        if not beacon_on and cur == nil and speed >= 30 then
             local nt = nav_target_alive()
             if nt ~= nil then
                 local dist_changed = last_guide_dist == nil or math.abs(nt.dist - last_guide_dist) >= 100

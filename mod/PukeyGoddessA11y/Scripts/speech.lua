@@ -225,6 +225,20 @@ function M.ping()
     append('PING')
 end
 
+-- 触发空间/提示短音效（走语音桥内置 WinMM 立体声合成，不干扰语音队列）。
+function M.sfx(kind, ...)
+    if type(kind) ~= 'string' or kind == '' then return false end
+    local n = select('#', ...)
+    if n == 0 then
+        return append('SFX|' .. kind)
+    end
+    local args = { 'SFX', kind }
+    for i = 1, n do
+        args[#args + 1] = tostring(select(i, ...))
+    end
+    return append(table.concat(args, '|'))
+end
+
 function M.status()
     if not M.status_path then return nil end
     local ok, f = pcall(io.open, M.status_path, 'r')

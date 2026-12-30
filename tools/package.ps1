@@ -19,7 +19,7 @@
 #   SHA256SUMS.txt（包内）与 zip 的 SHA256（终端打印）
 
 param(
-    [string]$Version = "0.0.0.10-alpha",
+    [string]$Version = "0.0.0.11-alpha",
     [string]$BridgeDir = ""
 )
 
@@ -57,9 +57,16 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Pkg "Scripts"), (Join-Path
 
 # 模组脚本
 Copy-Item -Path (Join-Path $Repo "mod\PukeyGoddessA11y\Scripts\*.lua") -Destination (Join-Path $Pkg "Scripts") -Force
-# 语音桥
+# 语音桥与 Tolk 3.0.0 九文件白名单（x64 Release）
 Copy-Item -LiteralPath $bridgeExe -Destination (Join-Path $Pkg "bridge\SpeechBridge.exe") -Force
 Copy-Item -LiteralPath $nvdaDll -Destination (Join-Path $Pkg "bridge\nvdaControllerClient.dll") -Force
+$tolkWhitelist = @('Tolk.dll','Tolk.lib','Tolk.exp','nvdaControllerClient64.dll','SAAPI64.dll','byctrl-x64.dll','byctrl.conf','ZDSRAPI_x64.dll','ZDSRAPI.ini')
+foreach ($tf in $tolkWhitelist) {
+    $tsrc = Join-Path $BridgeDir $tf
+    if (Test-Path -LiteralPath $tsrc) {
+        Copy-Item -LiteralPath $tsrc -Destination (Join-Path $Pkg ("bridge\" + $tf)) -Force
+    }
+}
 # 文档与许可（发布包不含安装脚本）
 foreach ($doc in @("README.md", "CHANGELOG.md", "LICENSE", "NOTICE.md")) {
     $src = Join-Path $Repo $doc
