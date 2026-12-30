@@ -288,11 +288,15 @@ end
 M.find_widget = find_widget
 M.nav_pc = get_nav_pc
 M.component_speech = component_speech
-function M.sync_spoken(line)
+function M.sync_spoken(line, suppress_ms)
     if line == nil or line == '' then return end
     M.last_sig = line
     M.last_spoken = line
-    M.last_spoken_at = U.clock_ms()
+    local now = U.clock_ms()
+    M.last_spoken_at = now
+    if suppress_ms ~= nil and suppress_ms > 0 then
+        M.suppress_until = now + suppress_ms
+    end
 end
 
 -- 从文本块名字里提取方向标签（TextBox_Left → Left）
@@ -577,6 +581,9 @@ end
 
 -- 每次 tick 调用：控件或焦点变化时朗读一次
 function M.tick()
+    if M.suppress_until ~= nil and U.clock_ms() < M.suppress_until then
+        return
+    end
     -- 弹窗由 modal 模块自己播报，这里让位，否则同一段文字会被念两遍。
     if require('modal').visible() then
         M.last_sig = nil

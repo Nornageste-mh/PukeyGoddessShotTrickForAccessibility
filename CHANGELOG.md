@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.0.0.14-alpha | 2026-12-30 | 修复菜单 1D 线性导航全部实机回归：`linear_nav.lua` 改为严格白名单 `ALLOW_CLASSES`（绝不再封死灵魂选择 `WB_CommonDialogue_ForSearch_C` / 选酒 `WB_Choise_C` / 酒诡解锁 `WB_TrickList_C` 等局内界面的 `W/A/S/D`）；新增 `WidgetSwitcher` 活动页签校验（设置页不再混入非当前页签控件、不再卡死在 `键盘，QWERTY` ↔ `English`）；新增内嵌 `USlider` 左右方向键步进调节（实机验证 `镜头灵敏度 50 → 60 → 50`）；`focus.lua` 增 220ms 抑制窗消除回读旧项；核对 `Tolk.dll` SHA-256 与 `boz700908/tolk` 最新 `release-build`（`add14ac`）完全一致 |
 | 0.0.0.13-alpha | 2026-12-30 | 热修 `0.0.0.12-alpha` 标题/菜单按方向键闪退：`main.lua` 所有 `RegisterKeyBind` 热键回调统一封装至 `ExecuteInGameThread` 主线程执行；`linear_nav.lua` 移除会触发原生访问冲突的 `NotifyNavigatedTo(comp)`，改用 `NavButton:SetKeyboardFocus()` 并在左右调节前校验函数类型（实机验证 `WB_Title_C` 线性切换 `CurrentComponent` 零崩溃） |
 | 0.0.0.12-alpha | 2026-12-30 | 性能优化（缓存 `UINavPCComponent`/`BP_Player_Search_C`、移除探索快循环 `TextBlock` 全量扫描、按场景门控主/快循环，削减约 80%–90% `FindAllOf` 开销）；大幅增强 3D 撞墙音效音量与谐波、支持首拍与斜向蹭墙触发；新增菜单 1D 线性导航模块 `linear_nav.lua`（`SetAllowDirectionalInput(false)` 挂起游戏 2D 坐标导航，上下方向键 1D 线性移动，左右方向键调进度条/选项，原生 `Enter` 确认） |
 | 0.0.0.11-alpha | 2026-12-30 | 语音层升级至 Tolk 3.0.0（原生支持 NVDA / 争渡 ZDSR / 保益 BOY / JAWS / OneCore / SAPI，轮询压至 5ms）；内置立体声 PCM 音效引擎（撞墙闷响、方向性近障轻响、`[`/`]` 线性目标浏览 + `\` 实时立体声音频信标）；接入 `UINavigation` 事件 Hook（`OnNavigate`/`SetActiveWidget`）实现毫秒级焦点响应；3D 探索热键全部按场景作用域隔离 |
@@ -26,6 +27,16 @@
 | 0.0.0.5-alpha | 2026-12-14 | 制作人员分页朗读（`DT_StaffRoll` 1126 行，每页 8 行）；菜单灵魂说明不刷屏；`F8` 帮助补翻页键 |
 | 0.0.0.4-alpha | 2026-12-14 | 技能卡阶段、弃牌阶段；梵诡规则正文（离线 `famrule.lua`）；弹窗 `F9`/`Backspace`；界面导航；BAD END 结算；选杯改 `Select(pawn)` 修掉 0 度通关；图鉴/卡牌详情；简中 / 英 / 日提示（`zh-hant` 复用简中） |
 | 0.0.0.1–0.0.0.3 | 2026-12-13 前后 | 内部迭代：标题/难度/3D 探索/剧情对话/选项/桌面 HUD/酒瓶/选杯/结算等基础能力；未单独发布 |
+
+---
+
+## 0.0.0.14-alpha — 修复菜单线性导航回归、设置页分页过滤与滑条左右调节（2026-12-30）
+
+- **严格白名单隔离（`linear_nav.lua`）**：由黑名单改为严格白名单 `ALLOW_CLASSES`（仅标题/暂停菜单/设置/确认/难度/语言/GameOver 7 个纯菜单控件）；灵魂选择（`WB_CommonDialogue_ForSearch_C`）、选酒/规则牌（`WB_Choise_C`）、酒诡解锁（`WB_TrickList_C`）等全部局内界面不再被调用 `SetAllowDirectionalInput(false)`，彻底修复局内 `W/A/S/D` 锁死回归。
+- **设置页 `WidgetSwitcher` 分页过滤与弹回自愈（`linear_nav.lua`）**：沿 `GetParent()` 链校验 `WidgetSwitcher.ActiveWidgetIndex == GetChildIndex(cur)`，并排除嵌套 `WidgetTree` 与隐藏祖先；同时增加 140ms 弹回检测自动跳过拒绝聚焦的控件，彻底修复设置页混入非当前页签项导致跳项及死循环卡死在 `键盘，QWERTY` ↔ `English`。
+- **内嵌 `USlider` 进度条左右方向键调节（`linear_nav.lua`）**：`adjust()` 除支持 `UINavHorizontalComponent:NavigateLeft/Right` 外，新增对 `WB_Setting_VolumeRow_C` 等内嵌 `USlider` 滑条行（镜头灵敏度、探索视野、移动速度、各音量条）的原生 `StepSize` 步进调节与 `OnValueChanged:Broadcast` 实时播报。
+- **消除导航抖动与回读旧项（`focus.lua`、`linear_nav.lua`）**：`Focus.sync_spoken(line, 220)` 新增 220ms 抑制窗，`linear_nav` 同步维护 220ms 预期焦点路径，连续快按不再回读上一项。
+- **实机验证与 Tolk 核对**：自动化实机遍历标题页 `1/8–8/8`（13/13 步）与设置页 `1/14–14/14`（零弹回、零回读、`镜头灵敏度 50 → 60 → 50` 实测生效）；逐字节核对 `Tolk.dll` SHA-256（`b7ba589a...eafa1dd`）与 `boz700908/tolk` 最新 GitHub Release（`release-build` / `add14ac`）完全一致。
 
 ---
 

@@ -1,13 +1,13 @@
 # PukeyGoddessShotTrickForAccessibility
 
 本仓库是**专门针对 Steam 游戏《酒鬼女神的酒诡》（PUKEY GODDESS SHOT TRICK，AppID 4150720）** 的屏幕阅读器
-辅助模组 —— 一个 **UE4SS Lua 模组 + 独立的 Windows 语音桥**（`SpeechBridge.exe`，NVDA 优先、SAPI 回退），
+辅助模组 —— 一个 **UE4SS Lua 模组 + 独立的 Windows 语音桥**（`SpeechBridge.exe`，接入 `boz700908/tolk` 最新发行版，原生支持 NVDA / 争渡 ZDSR / 保益 BOY / JAWS / OneCore / SAPI），
 不是插件 DLL、也不是另做一套导航：文字取自游戏自己的 UMG 控件、`BCS_DialogueSubsystem` 与游戏数据表，
 界面与 3D 探索用键盘操作，激活时直接调游戏自己的动作入口（按钮的绑定事件、`BP_Glass_C:Select(player)`、
 `BCS_InteractObject.StartFocus/Interacted`、`AddYawInput`），**不模拟键鼠**，没有模式键。
 
-- 当前版本：**0.0.0.13-alpha**（见 `CHANGELOG.md`；0.0.0.13 热修 0.0.0.12 菜单按方向键原生闪退，全热键回调切回游戏主线程并改用 `NavButton:SetKeyboardFocus()` 同步 `CurrentComponent`。
-  更早的 0.0.0.12–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
+- 当前版本：**0.0.0.14-alpha**（见 `CHANGELOG.md`；0.0.0.14 修复菜单 1D 线性导航回归：严格白名单不拦截局内界面、设置页 `WidgetSwitcher` 分页过滤、内嵌 `USlider` 滑条左右调节与 220ms 防回读，并完成标题/设置全项实机验证。
+  更早的 0.0.0.13–0.0.0.6 变更见 `CHANGELOG.md`，判定、已验证范围与遗留见下面的「交互形态判定摘要」）
 
 > ## 🎮 关于本作
 >

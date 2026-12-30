@@ -19,7 +19,7 @@
 #   SHA256SUMS.txt（包内）与 zip 的 SHA256（终端打印）
 
 param(
-    [string]$Version = "0.0.0.13-alpha",
+    [string]$Version = "0.0.0.14-alpha",
     [string]$BridgeDir = ""
 )
 
